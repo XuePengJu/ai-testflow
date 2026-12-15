@@ -217,8 +217,9 @@ def test_heal_selector_fix_full_flow(client, accounts, db_session, heal_env):
     # 文件真实落盘（含修复后的选择器）+ 备份存在（含旧选择器）
     fixed_src = (auto / "test_cases_0.py").read_text(encoding="utf-8")
     assert '"#login-btn"' in fixed_src and "自愈修正后的选择器" in fixed_src
-    backup = auto / "heal_backup" / "round1" / "test_cases_0.py"
-    assert backup.is_file(), "旧文件必须备份到 heal_backup/round1/"
+    # V5.14.7 备份挪到任务目录（auto 外），避免 pytest 递归收集同名模块冲突
+    backup = auto.parent / "heal_backup" / "round1" / "test_cases_0.py"
+    assert backup.is_file(), "旧文件必须备份到任务目录 heal_backup/round1/"
     assert "#login-btn-missing" in backup.read_text(encoding="utf-8")
 
     # 只重跑了失败用例的 node id
@@ -262,7 +263,7 @@ def test_heal_product_bug_no_change(client, accounts, db_session, heal_env):
 
     # 不改任何文件、不备份、不重跑
     assert (auto / "test_cases_0.py").read_text(encoding="utf-8") == before
-    assert not (auto / "heal_backup").exists()
+    assert not (auto / "heal_backup").exists() and not (auto.parent / "heal_backup").exists()
     assert rerun_calls == []
 
 
@@ -288,7 +289,7 @@ def test_heal_rejects_assert_modification(client, accounts, db_session, heal_env
     assert all(e["rerun_outcome"] == "rejected_assert_change" for e in report["heal"]["log"])
     # 违规修复绝不写回，也无备份、无重跑
     assert (auto / "test_cases_0.py").read_text(encoding="utf-8") == before
-    assert not (auto / "heal_backup").exists()
+    assert not (auto / "heal_backup").exists() and not (auto.parent / "heal_backup").exists()
     assert rerun_calls == []
 
 
@@ -319,9 +320,9 @@ def test_heal_rounds_exhausted(client, accounts, db_session, heal_env, monkeypat
     assert by_id["TC-002"]["outcome"] == "failed"
     bugs = heal_meta["suspected_bugs"]
     assert bugs and bugs[0]["case_id"] == "TC-002" and bugs[0]["kind"] == "exhausted"
-    # 备份每轮都有（修复前快照）
-    assert (auto / "heal_backup" / "round1" / "test_cases_0.py").is_file()
-    assert (auto / "heal_backup" / "round2" / "test_cases_0.py").is_file()
+    # 备份每轮都有（修复前快照）——V5.14.7 起备份在任务目录（auto 外）
+    assert (auto.parent / "heal_backup" / "round1" / "test_cases_0.py").is_file()
+    assert (auto.parent / "heal_backup" / "round2" / "test_cases_0.py").is_file()
 
 
 def test_assertion_guard_unit():
@@ -344,3 +345,28 @@ def test_assertion_guard_unit():
         old, 'def f():\n    assert   a == 1\n\n    assert b == 2, "消息"\n')
     # 新增断言 → 放行（加强校验不算放松）
     assert _assertions_preserved(old, old + '    assert c == 3\n')
+
+
+# ============ V5.16.2：自愈修复稿文件头兜底 ============
+
+def test_ensure_file_prelude_restores_header():
+    """V5.16.1 真实故障：自愈重写丢文件头 → BASE_URL/expect 按引用自动补齐，语法可用。"""
+    import ast
+    from app.services.auto_healer import _ensure_file_prelude
+    broken = ('def test_tc_001(page):\n'
+              '    page.goto(BASE_URL + "/home")\n'
+              '    expect(page).to_have_url(BASE_URL + "/home")\n')
+    fixed = _ensure_file_prelude(broken)
+    assert 'BASE_URL = os.environ.get("AITF_BASE_URL"' in fixed
+    assert "from playwright.sync_api import expect" in fixed
+    ast.parse(fixed)
+
+
+def test_ensure_file_prelude_idempotent():
+    """文件头完整的代码原样通过（幂等，不重复注入）。"""
+    from app.services.auto_healer import _ensure_file_prelude
+    ok = ('import os\nimport pytest\n'
+          'from playwright.sync_api import expect\n\n'
+          'BASE_URL = os.environ.get("AITF_BASE_URL", "x")\n\n\n'
+          'def test_a(page):\n    expect(page).to_have_url(BASE_URL + "/home")\n')
+    assert _ensure_file_prelude(ok) == ok

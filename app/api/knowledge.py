@@ -24,7 +24,15 @@ from app.core.config import UPLOAD_DIR
 from app.core.db import get_db
 from app.models.knowledge import Chunk, ChunkRevision, Knowledge, KnowledgeBase
 from app.models.user import User
-from app.services.doc_extract import ExtractError, UnsupportedFormatError, extract_text, is_supported, supported_hint
+from app.services.doc_extract import (
+    SUPPORTED_EXTS,
+    ExtractError,
+    UnsupportedFormatError,
+    extract_text,
+    is_supported,
+    supported_hint,
+)
+from app.services.image_caption import IMAGE_EXTS
 from app.services.knowledge import vectorstore
 from app.services.knowledge.classify import normalize_category, parse_llm_category
 from app.services import llm_service
@@ -107,6 +115,7 @@ def _kb_json(kb: KnowledgeBase, stats: dict) -> dict:
         "visibility": kb.visibility,
         "type": kb.type,
         "user_id": kb.user_id,
+        "is_personal": bool(kb.is_personal),
         "doc_count": s["doc_count"],
         "chunk_count": s["chunk_count"],
         "created_at": kb.created_at.isoformat() if kb.created_at else None,
@@ -144,7 +153,24 @@ async def list_bases(user: User = Depends(get_current_user), db: Session = Depen
             ).order_by(KnowledgeBase.created_at.desc())
         ).scalars().all()
     stats = _doc_stats(db, [kb.id for kb in rows])
+    # 排序：个人记忆库置底，其余维持 created_at 倒序（sorted 稳定排序，组内顺序不变）。
+    # 理由：前端默认选中列表第一项，个人库是系统自动维护的记忆容器，置底避免被误选/误删。
+    rows = sorted(rows, key=lambda kb: bool(kb.is_personal))
     return {"items": [_kb_json(kb, stats) for kb in rows]}
+
+
+@router.get("/knowledge/supported-formats")
+async def supported_formats():
+    """上传格式白名单唯一真源（前端 accept 与提示文案从这里取，避免两边写歪）。
+
+    exts：可入库的文档/数据格式；images：可入库的图片格式（上传时由多模态
+    模型生成描述后入库）。
+    """
+    return {
+        "exts": [e for e in SUPPORTED_EXTS if e not in IMAGE_EXTS],
+        "images": list(IMAGE_EXTS),
+        "hint": supported_hint(),
+    }
 
 
 @router.post("/knowledge/bases", status_code=201)
@@ -505,14 +531,92 @@ async def delete_document(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """删除文档（软删除记录 + 清分块与向量）。仅创建者或 admin。"""
+    """删除文档（软删除记录 + 清分块与向量）。仅创建者或 admin。
+
+    记忆类文档（source_key mem:conv:*）删除时**联动清会话整理水位**——否则
+    下次整理按 source_key 幂等找到软删行会把它复活（2026-10-11 实测踩坑）。
+    """
     doc = _get_doc(db, doc_id)
     kb = _get_kb(db, doc.knowledge_base_id)
     _ensure_manage(user, kb)
     delete_document_vectors(db, doc_id)
     doc.deleted_at = _now()
+    try:
+        from app.services.memory.store import unlink_memory_doc
+        unlink_memory_doc(db, doc)
+    except Exception as e:  # noqa: BLE001  联动失败不阻断删除本身
+        logging.getLogger(__name__).warning("记忆文档删除联动失败 %s: %s", doc_id, e)
+        db.rollback()
+        doc = _get_doc(db, doc_id)
+        doc.deleted_at = _now()
     db.commit()
     return {"ok": True}
+
+
+class BatchDeleteIn(BaseModel):
+    """批量删除入参。"""
+    ids: list[str]
+
+
+@router.post("/knowledge/documents/batch-delete")
+async def batch_delete_documents(
+    body: BatchDeleteIn,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """批量删除文档（软删记录 + 清分块与向量），逐个判权限。
+
+    与单删接口同一套语义（``_can_manage`` = 创建者或 admin），区别是**不因个别文档
+    越权/不存在而整批失败**：不可删的进 ``skipped``，删除过程出错的进 ``failed``，
+    其余照删，前端据此提示「成功 N 条，跳过 M 条」。
+
+    - ``ids`` 去重且保序（重复提交同一批不会重复计数）
+    - 单次上限 500 条，超出直接 400（防误传全库）
+    - 返回 ``{ok, deleted, skipped, failed, total}``
+    """
+    ids = [i for i in dict.fromkeys(body.ids or []) if i]
+    if not ids:
+        return {"ok": True, "deleted": 0, "skipped": [], "failed": [], "total": 0}
+    if len(ids) > 500:
+        raise HTTPException(status_code=400, detail="单次最多批量删除 500 个文档")
+
+    # 一次查回来，避免 N+1；只取未删除的行
+    rows = db.execute(
+        select(Knowledge).where(Knowledge.id.in_(ids), Knowledge.deleted_at.is_(None))
+    ).scalars().all()
+    found = {d.id: d for d in rows}
+
+    skipped: list[str] = []
+    failed: list[dict] = []
+    deleted = 0
+    for doc_id in ids:
+        doc = found.get(doc_id)
+        if doc is None:
+            skipped.append(doc_id)          # 不存在或已被删除
+            continue
+        kb = db.get(KnowledgeBase, doc.knowledge_base_id)
+        if kb is None or not _can_manage(user, kb):
+            skipped.append(doc_id)          # 无权管理
+            continue
+        try:
+            delete_document_vectors(db, doc_id)   # 内部会 commit（清分块 + 向量）
+            doc.deleted_at = _now()
+            try:
+                from app.services.memory.store import unlink_memory_doc
+                unlink_memory_doc(db, doc)        # 记忆文档联动清会话水位（同事务）
+            except Exception as e:  # noqa: BLE001
+                logger.warning("批量删除联动清水位失败 %s: %s", doc_id, e)
+            db.commit()
+            deleted += 1
+        except Exception as e:  # noqa: BLE001  单条失败不影响其余
+            db.rollback()
+            logger.warning("批量删除文档 %s 失败：%s", doc_id, e)
+            failed.append({"id": doc_id, "reason": str(e)[:200]})
+
+    logger.info("批量删除文档：请求 %s 条，成功 %s，跳过 %s，失败 %s",
+                len(ids), deleted, len(skipped), len(failed))
+    return {"ok": True, "deleted": deleted, "skipped": skipped,
+            "failed": failed, "total": len(ids)}
 
 
 # ---------------- 分块编辑（可审可干预） ----------------

@@ -64,8 +64,9 @@ export default function E2EPage() {
   const [submitting, setSubmitting] = useState(false);
   // 任务类型：e2e（默认）/ explore（M5 探索式）
   const [kind, setKind] = useState("e2e");
-  // 当前会话 id：非空时随任务提交，任务与消息落进该会话（左侧列表立即可见）
-  const conversationId = useChatStore((s) => s.conversationId);
+  // V5.13.1：测试中心每次发起都新建独立会话（不再带当前会话 id）——
+  // 旧逻辑把 chatStore 残留的 conversation_id 随任务提交，导致任务永远落进老会话开不了新会话；
+  // 后端对未传 conversation_id 的 e2e/explore 本就自动建会话 + 写两条消息，删掉即可。
   // M9 区块 Tab：默认落在全链路测试执行
   const [tab, setTab] = useState<TcTab>("exec");
   // 「运行测试」按钮 admin-only（与原质量报告页同一规则）
@@ -102,7 +103,7 @@ export default function E2EPage() {
       if (username.trim()) fd.append("username", username.trim());
       if (password) fd.append("password", password);
     }
-    if (conversationId) fd.append("conversation_id", conversationId);
+    // V5.13.1：不传 conversation_id → 后端自动新建独立会话
     const task = await apiJson<CreatedTask>(`${API}/tasks`, { method: "POST", body: fd });
     setSubmitting(false);
     if (!task) return; // apiJson 已 toast 错误
@@ -154,7 +155,7 @@ export default function E2EPage() {
       </div>
 
       {tab === "exec" ? (
-        <div style={{ maxWidth: 560, display: "flex", flexDirection: "column", gap: 12 }}>
+        <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
           {/* 任务类型切换（M5：explore 复用同一套 url/账密字段，默认仍为 e2e） */}
           <div style={{ display: "flex", gap: 10 }}>
             {KIND_OPTIONS.map((opt) => {

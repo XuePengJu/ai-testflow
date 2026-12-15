@@ -13,7 +13,7 @@
  */
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties } from "react";
-import { Loader2, Play, RotateCcw } from "lucide-react";
+import { Loader2, Play, RefreshCw, RotateCcw } from "lucide-react";
 import {
   fetchExecutionImage,
   fetchPageScreenshot,
@@ -21,11 +21,13 @@ import {
   fetchTaskVideo,
   getExecution,
   getTaskExecutions,
+  regenTaskAuto,
   retryExecution,
   runTaskAuto,
   toast,
 } from "../../api/client";
 import type { ExecutionCase, ExecutionReport, ExecutionRunOut, PageDescInfo, Task } from "../../types";
+import { fmtCnTime } from "../../utils/time";
 import HealSection from "./HealSection";
 
 /* ===== 纯函数（无副作用，dev 自测脚本 scripts/exec-selftest.mjs 直接调用） ===== */
@@ -447,6 +449,7 @@ interface Props {
 export default function ExecutionPanel({ task }: Props) {
   const [runs, setRuns] = useState<ExecutionRunOut[] | null>(null); // null = 列表加载中
   const [starting, setStarting] = useState(false);
+  const [regenning, setRegenning] = useState(false); // V5.16 重新生成脚本中
   const [openId, setOpenId] = useState<string | null>(null); // 展开报告的 run
   const [detail, setDetail] = useState<ExecutionRunOut | null>(null); // 展开 run 的实时详情（轮询刷新）
   const [zoomUrl, setZoomUrl] = useState<string | null>(null); // lightbox
@@ -532,6 +535,20 @@ export default function ExecutionPanel({ task }: Props) {
     await loadList();
   }
 
+  /** V5.16 重新生成脚本：确认覆盖 → 同步生成（10~30s）→ 成功自动触发执行 */
+  async function onRegen() {
+    if (!window.confirm("重新生成将按最新守卫重写自动化脚本（旧脚本被覆盖，执行历史保留），生成完成后自动开始执行。确定继续？")) return;
+    setRegenning(true);
+    try {
+      const r = await regenTaskAuto(task.id);
+      if (!r) return; // 400（无用例/LLM 不可用）/409（执行中）已 toast
+      toast(`脚本已重新生成（${r.files} 个文件${r.errors > 0 ? `，${r.errors} 个模块失败` : ""}）`);
+      await onStart();
+    } finally {
+      setRegenning(false);
+    }
+  }
+
   if (runs === null) return <div className="drawer-empty">加载执行记录…</div>;
 
   return (
@@ -550,16 +567,28 @@ export default function ExecutionPanel({ task }: Props) {
                 : "基于已生成的 Playwright 脚本，在浏览器中自动执行全部用例并产出报告"}
             </div>
           </div>
-          <button
-            type="button"
-            className="btn-primary btn-md"
-            disabled={starting || !!activeRun}
-            title={activeRun ? "已有执行进行中" : undefined}
-            onClick={() => void onStart()}
-          >
-            {activeRun ? <Loader2 size={14} className="spin" /> : <Play size={14} />}
-            {activeRun ? "执行中…" : starting ? "提交中…" : "▶ 执行"}
-          </button>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            <button
+              type="button"
+              className="btn-ghost btn-md"
+              disabled={regenning || starting || !!activeRun}
+              title={activeRun ? "已有执行进行中" : "按最新守卫重新生成脚本，完成后自动执行"}
+              onClick={() => void onRegen()}
+            >
+              {regenning ? <Loader2 size={14} className="spin" /> : <RefreshCw size={14} />}
+              {regenning ? "生成中…" : "重新生成脚本"}
+            </button>
+            <button
+              type="button"
+              className="btn-primary btn-md"
+              disabled={starting || !!activeRun}
+              title={activeRun ? "已有执行进行中" : undefined}
+              onClick={() => void onStart()}
+            >
+              {activeRun ? <Loader2 size={14} className="spin" /> : <Play size={14} />}
+              {activeRun ? "执行中…" : starting ? "提交中…" : "▶ 执行"}
+            </button>
+          </div>
         </div>
         {activeRun && activeRun.total > 0 && (
           <div style={{ marginTop: 10, height: 8, background: "#f2f3f5", borderRadius: 4, overflow: "hidden" }}>
@@ -622,7 +651,7 @@ export default function ExecutionPanel({ task }: Props) {
                       <td>{rateText(r)}</td>
                       <td>{fmtDuration(r.duration_ms)}</td>
                       <td>{r.trigger === "retry" ? "重试" : "手动"}</td>
-                      <td>{(r.created_at || "").slice(5, 16).replace("T", " ") || "—"}</td>
+                      <td>{fmtCnTime(r.created_at)}</td>
                       <td onClick={(e) => e.stopPropagation()}>
                         <span className="pill pill-sub">{openId === r.id ? "收起报告" : "查看报告"}</span>
                         {isTerminal(r) && (

@@ -4,23 +4,27 @@
  * 定位：会话 = 生成过程（用完即走），用例库 = 长期沉淀的测试资产。
  * 数据源：复用 taskStore 的任务列表（5s 轮询，会话页/库页共享同一份数据），客户端筛选。
  * 布局：两栏 —— 左侧分类面板（CategoryTree 常驻，点行即筛选）+ 右侧列表区（搜索/状态筛选 + 表格）。
- * - 筛选：分类走 categoryStore.filter（与树共享状态）；关键词 / 评审状态在工具栏
+ * - 筛选：分类走 categoryStore.filter（与树共享状态，含 `t-{targetId}` 站点形态）；
+ *   关键词 / 评审状态在工具栏。V5.13 起「被测站点」独立区块删除，站点筛选并入分类树。
  * - 版本：groupByChain 聚合迭代链，一行 = 一条用例集（展示最新版版本号）
  * - 操作：详情（复用全局 TaskDetailDrawer）/ 重命名（行内编辑）/ 归类 / 评审切换 / 来源会话回跳 / 删除（hover 显示）
+ * - 归类菜单（V5.13）：按站点分组渲染（🌐 站点标题不可选 + 组内分类缩进）+ 无站点分类 + 未分类；
+ *   支持 Esc / 点击菜单外关闭（document 级监听）
  */
-import { useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useState } from "react";
 import {
   Search, Tag, Trash2, Pencil, Check, X, BookCheck, MessageCircle, ArrowLeftRight,
 } from "lucide-react";
 import { useTaskStore } from "../store/taskStore";
-import { useCategoryStore } from "../store/categoryStore";
+import { shortenSite, siteDisplayName } from "../utils/site";
+import { isTargetFilter, useCategoryStore } from "../store/categoryStore";
 import { useChatStore } from "../store/chatStore";
 import { useAuth } from "../hooks/useAuth";
 import { apiJson, toast } from "../api/client";
 import { groupByChain } from "../utils/taskChain";
 import { statusBadge } from "../components/chat/TaskStepsCard";
 import CategoryTree from "../components/task/CategoryTree";
-import type { Task } from "../types";
+import type { CategoryNode, Task } from "../types";
 import { parseServerTime } from "../utils/time";
 
 type ReviewFilter = "all" | "draft" | "reviewed";
@@ -39,6 +43,19 @@ function reviewBadge(rs?: string): { text: string; cls: string } {
     : { text: "草稿", cls: "rv-draft" };
 }
 
+/** 分类在树中的层级深度（归类菜单缩进用；沿 parent_id 回溯） */
+function catDepth(c: CategoryNode, all: CategoryNode[]): number {
+  let d = 0;
+  let cur: CategoryNode | undefined = c;
+  while (cur && cur.parent_id != null) {
+    const p = all.find((x) => x.id === cur!.parent_id);
+    if (!p) break;
+    d += 1;
+    cur = p;
+  }
+  return d;
+}
+
 export default function CaseLibraryPage() {
   const tasks = useTaskStore((s) => s.tasks);
   const listLoaded = useTaskStore((s) => s.listLoaded);
@@ -49,7 +66,9 @@ export default function CaseLibraryPage() {
   const categories = useCategoryStore((s) => s.categories);
   const refreshCats = useCategoryStore((s) => s.refresh);
   const moveTask = useCategoryStore((s) => s.moveTask);
-  // 分类筛选与左侧 CategoryTree 共享同一份 store 状态（树里点行 = 筛选，行为一致）
+  const targets = useCategoryStore((s) => s.targets);
+  // 分类筛选与左侧 CategoryTree 共享同一份 store 状态（树里点行 = 筛选，行为一致；
+  // V5.13 起含 `t-{targetId}` 站点形态）
   const catFilter = useCategoryStore((s) => s.filter);
 
   const [q, setQ] = useState("");
@@ -81,8 +100,11 @@ export default function CaseLibraryPage() {
 
   const groups = useMemo(() => {
     const kw = q.trim().toLowerCase();
+    // `t-{id}` 站点形态：按任务 target_id 过滤（与分类/搜索条件叠加）
+    const targetFilterId = isTargetFilter(catFilter) ? catFilter.slice(2) : null;
     const filtered = tasks.filter((t) => {
       if (kw && !t.name.toLowerCase().includes(kw)) return false;
+      if (targetFilterId && t.target_id !== targetFilterId) return false;
       if (catFilter === "none" && t.category_id != null) return false;
       if (typeof catFilter === "number" && t.category_id !== catFilter) return false;
       if (rvFilter !== "all" && (t.review_status || "draft") !== rvFilter) return false;
@@ -92,6 +114,44 @@ export default function CaseLibraryPage() {
     });
     return groupByChain(filtered);
   }, [tasks, q, catFilter, rvFilter, genFilter]);
+
+  // 归类菜单分组（V5.13）：站点分组标题（不可选）+ 组内分类；末组 = 无站点归属的普通分类
+  const menuGroups = useMemo<{ key: string; label: string | null; cats: CategoryNode[] }[]>(() => {
+    const gs: { key: string; label: string | null; cats: CategoryNode[] }[] = [];
+    for (const tg of targets) {
+      gs.push({
+        key: `t-${tg.id}`,
+        label: `🌐 ${siteDisplayName(tg)}`,
+        cats: categories.filter((c) => c.target_id === tg.id),
+      });
+    }
+    gs.push({ key: "plain", label: null, cats: categories.filter((c) => c.target_id == null) });
+    return gs;
+  }, [targets, categories]);
+
+  // 归类菜单关闭：Esc 或点击菜单外任意区域关闭。
+  // ⚠️ React 18 离散事件（click）触发的 state 更新会同步 flush passive effect：
+  // 打开菜单那次点击仍在冒泡途中监听器就已挂载，因此 onDocClick 必须排除两类目标——
+  // 1) 菜单内部（stopPropagation + closest 双保险）；2) 归类按钮自身 cat-menu-*：
+  //    其开/关语义由 onClick toggle 自管，若不排除会被打开时的同一次点击立即关掉（Round 2 回归）。
+  useEffect(() => {
+    if (menuTaskId == null) return;
+    const onDocClick = (e: MouseEvent) => {
+      const el = e.target instanceof Element ? e.target : null;
+      if (el && el.closest(".cl-move-menu")) return;
+      if (el && el.closest('[data-testid^="cat-menu-"]')) return;
+      setMenuTaskId(null);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMenuTaskId(null);
+    };
+    document.addEventListener("click", onDocClick);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("click", onDocClick);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [menuTaskId]);
 
   const catName = (id: number | null | undefined): string =>
     id == null ? "未分类" : categories.find((c) => c.id === id)?.name || "未分类";
@@ -163,7 +223,7 @@ export default function CaseLibraryPage() {
 
   return (
     <main className="cases-page" aria-label="测试用例库">
-      {/* 左栏：分类面板（常驻，点行筛选，增删改在树内完成） */}
+      {/* 左栏：分类面板（常驻，点行筛选，站点节点并入树顶层 —— V5.13） */}
       <aside className="cl-side" aria-label="用例分类">
         <CategoryTree />
       </aside>
@@ -295,6 +355,11 @@ export default function CaseLibraryPage() {
                             {t.name}
                           </button>
                         )}
+                        {t.target_name && (
+                          <span className="cl-target-badge" title={`被测站点：${t.target_name}`}>
+                            {shortenSite(t.target_name)}
+                          </span>
+                        )}
                       </td>
                       <td className="cl-col-ver">
                         {g.versions > 1 ? <span className="pill pill-sub" title={`含 ${g.versions} 个版本（详情内可切换）`}>v{g.versions}</span> : <span className="cl-muted">v1</span>}
@@ -337,13 +402,29 @@ export default function CaseLibraryPage() {
                         {menuTaskId === t.id && (
                           <span className="cl-move-menu" onClick={(e) => e.stopPropagation()} data-testid={`cat-move-${t.id}`}>
                             <span className="cmm-title">归类到…</span>
-                            <button type="button" onClick={() => void doMove(t.id, null)}>未分类</button>
-                            {categories.map((c) => (
-                              <button key={c.id} type="button" onClick={() => void doMove(t.id, c.id)}>
-                                {c.name}（{c.task_count}）
-                              </button>
+                            {menuGroups.map((g2) => (
+                              <Fragment key={g2.key}>
+                                {g2.label && (
+                                  <span className="cmm-group" title={g2.label}>
+                                    {g2.label}
+                                  </span>
+                                )}
+                                {g2.cats.map((c) => (
+                                  <button
+                                    key={c.id}
+                                    type="button"
+                                    style={{ paddingLeft: 10 + catDepth(c, categories) * 12 }}
+                                    onClick={() => void doMove(t.id, c.id)}
+                                  >
+                                    {c.name}（{c.task_count}）
+                                  </button>
+                                ))}
+                              </Fragment>
                             ))}
-                            {categories.length === 0 && <span className="cmm-empty">暂无分类</span>}
+                            <button type="button" onClick={() => void doMove(t.id, null)}>未分类</button>
+                            {categories.length === 0 && targets.length === 0 && (
+                              <span className="cmm-empty">暂无分类</span>
+                            )}
                           </span>
                         )}
                       </td>

@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"/>
+<title>现状走查 · AI 会话首页</title>
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;background:#f2f3f7;color:#101828;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;-webkit-font-smoothing:antialiased}
+  .wrap{max-width:1640px;margin:0 auto;padding:28px 28px 40px}
+  .head{display:flex;align-items:baseline;gap:12px;margin-bottom:16px}
+  .head h1{margin:0;font-size:22px;font-weight:700;letter-spacing:-.01em}
+  .head .sub{font-size:13px;color:#667085}
+  .stage{position:relative;border-radius:14px;overflow:hidden;border:1px solid #dfe2ea;box-shadow:0 16px 40px -20px rgba(16,24,40,.25);background:#fff}
+  .stage img{display:block;width:100%;height:auto}
+  .mk{
+    position:absolute;width:30px;height:30px;margin:-15px 0 0 -15px;border-radius:50%;
+    background:#e0195c;color:#fff;font-size:13px;font-weight:700;display:grid;place-items:center;
+    border:2.5px solid #fff;box-shadow:0 4px 12px rgba(15,23,42,.35);z-index:2;
+  }
+  .legend{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:18px}
+  .li{display:flex;gap:10px;background:#fff;border:1px solid #e2e5ed;border-radius:12px;padding:11px 13px}
+  .li .n{flex:none;width:24px;height:24px;border-radius:50%;background:#e0195c;color:#fff;font-size:12px;font-weight:700;display:grid;place-items:center;margin-top:1px}
+  .li b{display:block;font-size:13.5px;font-weight:650;margin-bottom:3px}
+  .li span{display:block;font-size:12.5px;line-height:1.65;color:#5b6474}
+  .li code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px;background:#f2f4f8;border-radius:4px;padding:1px 4px;color:#3f4757}
+  .note{margin-top:14px;background:#fff;border:1px solid #e2e5ed;border-radius:12px;padding:13px 16px;font-size:12.5px;line-height:1.75;color:#475467}
+  .note b{color:#101828}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="head">
+    <h1>现状走查 · AI 会话首页（当前实现）</h1>
+    <span class="sub">2026-12-15 · feat/sync-testgen-full 工作区截图 × 源码核对</span>
+  </div>
+  <div class="stage">
+    <img src="current.png" alt="当前 AI 会话首页截图"/>
+    <div class="mk" style="left:4.7%;top:15.0%">1</div>
+    <div class="mk" style="left:14.65%;top:5.85%">2</div>
+    <div class="mk" style="left:31.15%;top:7.45%">3</div>
+    <div class="mk" style="left:24.5%;top:19.15%">4</div>
+    <div class="mk" style="left:29.4%;top:33.3%">5</div>
+    <div class="mk" style="left:29.6%;top:83.5%">6</div>
+    <div class="mk" style="left:40.0%;top:25.2%">7</div>
+    <div class="mk" style="left:57.0%;top:46.6%">8</div>
+    <div class="mk" style="left:51.8%;top:78.1%">9</div>
+    <div class="mk" style="left:81.0%;top:87.6%">10</div>
+    <div class="mk" style="left:86.0%;top:65.6%">11</div>
+  </div>
+  <div class="legend">
+    <div class="li"><div class="n">1</div><div><b>两套设计语言硬拼 + 图标彩虹噪点</b><span>左侧栏是 V4.5「活泼浅色」：马卡龙 10 色图标块 + 紫蓝渐变激活胶囊（<code>base.css:2106-2150</code>, <code>1843-1869</code>）；主区仍是旧版 <code>#165dff</code> 蓝灰体系（<code>base.css:191-233</code>），会话选中态又是 <code>#e8f3ff</code> 蓝底（<code>base.css:144</code>）。全页没有统一主色。</span></div></div>
+    <div class="li"><div class="n">2</div><div><b>折叠按钮骑缝悬浮</b><span><code>.rail-collapse</code> 绝对定位在 <code>right:-11px; top:26px</code>（<code>base.css:1970</code>），压在侧栏与卡片的贴缝上，像多余的气泡。</span></div></div>
+    <div class="li"><div class="n">3</div><div><b>会话栏头部层级弱</b><span>「新对话」是白底描边胶囊（<code>.qtag</code>），和主色操作没有区分；标题、按钮、列表没有清晰的纵向节奏，列表下方大段空白。</span></div></div>
+    <div class="li"><div class="n">4</div><div><b>会话行元信息换行出现孤立「·」</b><span>行右侧固定预留 <code>64px</code> 给 hover 按钮（<code>base.css:141</code>），<code>.h-meta</code> 又是 <code>flex-wrap</code>，导致「· 1 个任务」「· 2026-10-01 00:42」被拆成多行且以间隔点开头（<code>ConversationPicker.tsx:318-328</code>），每行高度参差不齐。</span></div></div>
+    <div class="li"><div class="n">5</div><div><b>会话行密集、缺选中态与操作层次</b><span>行内边距仅 <code>8px</code>；三个 hover 操作按钮绝对定位压右上角（<code>base.css:145-157</code>），与标题/时间抢位；未选中会话之间几乎无分隔，整列像一堵文字墙。</span></div></div>
+    <div class="li"><div class="n">6</div><div><b>「已归档」折叠行像遗留文本</b><span>用内联样式拼出来（<code>ConversationPicker.tsx:415-434</code>），无图标容器、无 hover / focus 反馈，也没有与上方分组形成层次区分。</span></div></div>
+    <div class="li"><div class="n">7</div><div><b>空态 Hero 排版弱、重心散</b><span>Bot 图标混排在 H2 里靠 <code>verticalAlign:-4px</code> 对齐（<code>ChatPanel.tsx:320-323</code>）；23px 单一字号对比不足，副文案 <code>#8f959e</code> 13.5px 偏淡，整体仅 560px 宽，周围大片留白，视觉焦点在标题、摘要卡、底部输入岛之间来回跳。</span></div></div>
+    <div class="li"><div class="n">8</div><div><b>摘要卡信息密度低、样式不统一</b><span>12.5px 正文 + 11px 药丸 + 虚线分隔（<code>base.css:208-233</code>）；与全站 12px 圆角、1px 实线边框的卡片语言脱节，草稿/版本状态对比度低。</span></div></div>
+    <div class="li"><div class="n">9</div><div><b>输入区工具条控件混排</b><span>34px 图标按钮、34px 深度思考胶囊、26px 角色分段、26px 提示词按钮混在一行（<code>base.css:558-638</code>），形状、尺寸、主色各说各话，也没有按「功能工具 / 生成参数」分组；右侧大片空。</span></div></div>
+    <div class="li"><div class="n">10</div><div><b>输入框双层盒 + 底部死区 + 重阴影</b><span>外层白卡里再套 <code>#f2f3f5</code> 灰底 textarea（<code>base.css:549-557</code>），<code>padding-bottom:44px</code> 留出大片灰区，外阴影 <code>0 6px 20px rgba(0,0,0,.08)</code> 偏重；移动端工具栏强制 <code>nowrap</code>（<code>base.css:3059</code>）在小屏会挤爆。</span></div></div>
+    <div class="li"><div class="n">11</div><div><b>全页占比失衡</b><span>空态内容簇（约 560px）缩在大卡片中央，四周白空过多；示例 chip 在标题下方，点了却把文字填到页面最底部的输入框，中间距离过长。</span></div></div>
+  </div>
+  <div class="note"><b>合并说明：</b>除上述结构问题外，全文件还混用两套灰阶/描边 token（<code>#8f959e / #86909c / #a2a8b8 / #94a3b8</code> 与 <code>#e5e6eb / #e2e8f0 / #eceef4</code>、<code>#f5f7fa / #f8fafc</code>，字号出现 11 / 12 / 12.5 / 13 / 13.5 / 14 / 23 共 7 档），这是「看起来乱、土」的根因。重设计先收敛 token，再谈组件样式。</div>
+</div>
+</body>
+</html>

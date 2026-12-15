@@ -11,18 +11,21 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   FileText, RefreshCw, Search, Trash2, Upload, Plus,
   History, Undo2, X, Pencil, Check, Sparkles,
-  BookOpen, Network,
+  BookOpen, Network, Brain,
 } from "lucide-react";
 import { api, apiJson, toast } from "../api/client";
 import ReactECharts from "echarts-for-react";
 import KbSelector from "../components/knowledge/KbSelector";
+import MemoryPanel from "../components/knowledge/MemoryPanel";
 import { useAuth } from "../hooks/useAuth";
-import { parseServerTime } from "../utils/time";
+import { fmtCnDate, fmtCnTime, parseServerTime } from "../utils/time";
 
 interface KB {
   id: string; name: string; description: string; visibility: string;
   type: string; user_id: number; doc_count: number; chunk_count: number;
   created_at: string | null;
+  /** V6.0 个人记忆库标记：对话记忆自动沉淀的库，隐藏删除入口 */
+  is_personal?: boolean;
 }
 interface Doc {
   id: string; knowledge_base_id: string; title: string; file_name: string;
@@ -39,6 +42,10 @@ interface ChunkRow {
 interface Hit { id: string; score: number; document: string; metadata: Record<string, unknown>; }
 
 const cleanTitle = (t: string) => (t || "").replace(/^\d+[_\-\s]*/, "").replace(/\.[^.]+$/, "");
+
+/** V7.0 知识库页 Tab 白名单（memory 仅个人记忆库可选，普通库自动回落 docs） */
+const KB_TABS = ["docs", "wiki", "graph", "search", "memory"] as const;
+type KbTab = (typeof KB_TABS)[number];
 
 /**
  * 摘要展示兜底：存量数据里 wiki_summary 可能存的是 {"summary": "..."} 形状的
@@ -133,36 +140,80 @@ async function collectDropFiles(dt: DataTransfer): Promise<File[]> {
   return out;
 }
 
-export default function KnowledgePage() {
+export default function KnowledgePage({
+  citeTarget = null,
+  onCiteConsumed,
+}: {
+  /** V7.4.2：从 AI 会话点引用 chip 跳入时的目标（文档 id + 被命中的分块 id） */
+  citeTarget?: { docId: string; chunkId?: string } | null;
+  /** 跳转目标处理完后回调，让父级清空（否则切走再回来会重复打开同一篇） */
+  onCiteConsumed?: () => void;
+} = {}) {
   const { role } = useAuth();
   const readOnly = role === "guest"; // V4.2：访客只读（仅共享库，无新建/上传/删除，写操作后端 403 兜底）
   const [bases, setBases] = useState<KB[]>([]);
   const [sel, setSel] = useState<KB | null>(null);
-  const [tab, setTab] = useState<"docs" | "wiki" | "graph" | "search">(
-    () => {
-      const saved = localStorage.getItem("aitf_kb_tab");
-      // V5.8："chat" Tab 已下线，老记忆值回落到文档 Tab
-      return saved && saved !== "chat" ? (saved as "docs" | "wiki" | "graph" | "search") : "docs";
-    }
-  );
+  /** V7.4.2：待打开的文档，下传给 DocsTab，由它在文档列表就绪后调 openDetail */
+  const [pendingDoc, setPendingDoc] = useState<{ docId: string; chunkId?: string } | null>(null);
+  /** 库列表是否已加载完（引用跳转要等它，否则反查不到 kb） */
+  const [basesLoaded, setBasesLoaded] = useState(false);
+  const [tab, setTab] = useState<KbTab>(() => {
+    const saved = localStorage.getItem("aitf_kb_tab");
+    // V5.8："chat" Tab 已下线；V7.0 起白名单校验，任意非法旧值一律回落文档 Tab
+    return saved && (KB_TABS as readonly string[]).includes(saved) ? (saved as KbTab) : "docs";
+  });
   const [showCreate, setShowCreate] = useState(false);
 
   const load = useCallback(async () => {
-    const data = await apiJson<{ items: KB[] }>("/api/knowledge/bases");
-    setBases(data?.items ?? []);
-    setSel((prev) => {
-      const items = data?.items ?? [];
-      if (prev) {
-        const next = items.find((b) => b.id === prev.id);
-        if (next) return next;
-      }
-      const savedId = localStorage.getItem("aitf_kb_sel");
-      const restored = savedId ? items.find((b) => b.id === savedId) : null;
-      return restored ?? (items[0] ?? null);
-    });
+    try {
+      const data = await apiJson<{ items: KB[] }>("/api/knowledge/bases");
+      setBases(data?.items ?? []);
+      setSel((prev) => {
+        const items = data?.items ?? [];
+        if (prev) {
+          const next = items.find((b) => b.id === prev.id);
+          if (next) return next;
+        }
+        const savedId = localStorage.getItem("aitf_kb_sel");
+        const restored = savedId ? items.find((b) => b.id === savedId) : null;
+        return restored ?? (items[0] ?? null);
+      });
+    } finally {
+      setBasesLoaded(true);   // V7.4.2：无论成功失败都放行引用跳转，避免永久等待
+    }
   }, []);
   useEffect(() => { void load(); }, [load]);
+
+  // V7.4.2 引用跳转：反查文档所属知识库 → 切库 + 切到文档 Tab → 交给 DocsTab 打开。
+  // citations 只带 knowledge_id 不带 kb_id，所以查一次文档详情拿 knowledge_base_id。
+  // 等 basesLoaded 再动手：库列表没到就反查不到 kb，会误报「已不可见」。
+  useEffect(() => {
+    if (!citeTarget?.docId || !basesLoaded) return;
+    let alive = true;
+    void (async () => {
+      const d = await apiJson<{ knowledge_base_id?: string }>(
+        `/api/knowledge/documents/${citeTarget.docId}`);
+      if (!alive) return;
+      const kbId = String(d?.knowledge_base_id ?? "");
+      const kb = kbId ? bases.find((b) => b.id === kbId) : null;
+      if (!kb) {
+        toast("引用的文档已不可见（可能已删除或无权访问）");
+        onCiteConsumed?.();
+        return;
+      }
+      setSel(kb);
+      setTab("docs");
+      setPendingDoc({ docId: citeTarget.docId, chunkId: citeTarget.chunkId });
+      onCiteConsumed?.();
+    })();
+    return () => { alive = false; };
+  }, [citeTarget, basesLoaded, bases, onCiteConsumed]);
+
   useEffect(() => { localStorage.setItem("aitf_kb_tab", tab); }, [tab]);
+  // V7.0：记忆 Tab 仅个人记忆库可用；localStorage 恢复/手动切库到普通库时回落文档 Tab
+  useEffect(() => {
+    if (tab === "memory" && sel && !sel.is_personal) setTab("docs");
+  }, [tab, sel]);
 
   // Embedding 生效状态（打开页面 toast 一次，不常驻）
   const [embShown, setEmbShown] = useState(false);
@@ -222,15 +273,27 @@ export default function KnowledgePage() {
                 <button className={"ptab " + (tab === "search" ? "on" : "")} onClick={() => setTab("search")}>
                   <Search size={14} /> 检索测试
                 </button>
+                {/* V7.0：记忆条目管理，仅个人记忆库（is_personal）展示 */}
+                {sel.is_personal && (
+                  <button className={"ptab " + (tab === "memory" ? "on" : "")} onClick={() => setTab("memory")}
+                    title="AI 对话沉淀的记忆条目：可见/可改/可删/冲突裁决">
+                    <Brain size={14} /> 记忆
+                  </button>
+                )}
               </nav>
               <div className="kb-top-actions">
                 {!readOnly && <KbActions kb={sel} onChanged={load} />}
               </div>
             </header>
-            {tab === "docs" && <DocsTab kb={sel} readOnly={readOnly} />}
+            {tab === "docs" && (
+              <DocsTab kb={sel} readOnly={readOnly}
+                openTarget={pendingDoc}
+                onTargetConsumed={() => setPendingDoc(null)} />
+            )}
             {tab === "wiki" && <WikiTab kb={sel} readOnly={readOnly} />}
             {tab === "graph" && <GraphTab kb={sel} />}
             {tab === "search" && <SearchTab kb={sel} />}
+            {tab === "memory" && sel.is_personal && <MemoryPanel kb={sel} />}
           </>
         )}
       </section>
@@ -274,7 +337,10 @@ function KbActions({ kb, onChanged }: { kb: KB; onChanged: () => void }) {
       <button className="btn ghost btn-sm" onClick={toggleVis} title={kb.visibility === "global" ? "当前全局共享 → 改为私有" : "当前私有 → 改为全局共享"}>
         {kb.visibility === "global" ? "设为私有" : "设为共享"}
       </button>
-      <button className="btn ghost btn-sm danger" onClick={del} title="删除知识库"><Trash2 size={13} /></button>
+      {/* V6.0：个人记忆库由系统维护，隐藏删除入口（防误删记忆沉淀） */}
+      {!kb.is_personal && (
+        <button className="btn ghost btn-sm danger" onClick={del} title="删除知识库"><Trash2 size={13} /></button>
+      )}
       {editing && (
         <div className="kb-edit-pop">
           <input className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder="名称" />
@@ -287,9 +353,18 @@ function KbActions({ kb, onChanged }: { kb: KB; onChanged: () => void }) {
 }
 
 /* ---------------- 文档 Tab（M6：库头 + 拖拽上传 + 轻行列表） ---------------- */
-function DocsTab({ kb, readOnly = false }: { kb: KB; readOnly?: boolean }) {
+function DocsTab({ kb, readOnly = false, openTarget = null, onTargetConsumed }: {
+  kb: KB;
+  readOnly?: boolean;
+  /** V7.4.2：引用跳转过来时要自动打开的文档（+ 被命中的分块 id） */
+  openTarget?: { docId: string; chunkId?: string } | null;
+  /** 处理完跳转目标后回调（清空 pending，避免切库回来重复打开） */
+  onTargetConsumed?: () => void;
+}) {
   const [docs, setDocs] = useState<Doc[]>([]);
-  const [detail, setDetail] = useState<{ doc: Doc; chunks: ChunkRow[] } | null>(null);
+  const [detail, setDetail] = useState<{
+    doc: Doc; chunks: ChunkRow[]; highlightChunkId?: string;
+  } | null>(null);
   const [busy, setBusy] = useState(false);
   const [showNew, setShowNew] = useState(false);
   const [newTitle, setNewTitle] = useState("");
@@ -297,12 +372,17 @@ function DocsTab({ kb, readOnly = false }: { kb: KB; readOnly?: boolean }) {
   const [kw, setKw] = useState("");
   const [typeFilter, setTypeFilter] = useState("");
   const [dragOver, setDragOver] = useState(false);
+  // V7.6 多选批量删除：选中的文档 id 集合（只读模式不启用）
+  const [selected, setSelected] = useState<Set<string>>(new Set());
   const fileRef = useRef<HTMLInputElement>(null);
   const dirRef = useRef<HTMLInputElement>(null); // V5.11：整目录选择（webkitdirectory）
 
   const load = useCallback(async () => {
     const data = await apiJson<{ items: Doc[] }>(`/api/knowledge/bases/${kb.id}/documents`);
-    setDocs(data?.items ?? []);
+    const items = data?.items ?? [];
+    setDocs(items);
+    // 选中集合始终跟随真实数据：文档被删掉/换库后不留幽灵选中项
+    setSelected((prev) => new Set([...prev].filter((id) => items.some((d) => d.id === id))));
   }, [kb.id]);
   useEffect(() => { void load(); }, [load]);
 
@@ -388,13 +468,35 @@ function DocsTab({ kb, readOnly = false }: { kb: KB; readOnly?: boolean }) {
     } finally { setBusy(false); }
   };
 
-  const openDetail = async (doc: Doc) => {
+  const openDetail = async (doc: Doc, highlightChunkId?: string) => {
     const data = await apiJson<Record<string, unknown>>(`/api/knowledge/documents/${doc.id}`);
     if (data) {
       const { chunks: ck, ...info } = data as { chunks?: ChunkRow[] } & Partial<Doc>;
-      setDetail({ doc: { ...doc, ...info } as Doc, chunks: ck ?? [] });
+      setDetail({ doc: { ...doc, ...info } as Doc, chunks: ck ?? [], highlightChunkId });
     }
   };
+
+  // V7.4.2 引用跳转：直接按 id 拉文档详情并打开（不依赖 docs 列表，避开
+  // 「列表还在加载 / 目标不在当前页」的竞态），并带上被命中的分块 id 供滚动高亮。
+  useEffect(() => {
+    if (!openTarget?.docId) return;
+    let alive = true;
+    void (async () => {
+      const data = await apiJson<Record<string, unknown>>(
+        `/api/knowledge/documents/${openTarget.docId}`);
+      if (!alive) return;
+      if (!data || !data.id) {
+        toast("引用的文档已不可见（可能已删除或无权访问）");
+        onTargetConsumed?.();
+        return;
+      }
+      const { chunks: ck, ...info } = data as { chunks?: ChunkRow[] } & Partial<Doc>;
+      setDetail({ doc: info as Doc, chunks: ck ?? [], highlightChunkId: openTarget.chunkId });
+      onTargetConsumed?.();
+    })();
+    return () => { alive = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openTarget]);
   const reindex = async (doc: Doc) => {
     setBusy(true);
     toast(`正在重建「${doc.title}」索引…（分块+向量化，请稍候）`);
@@ -416,6 +518,54 @@ function DocsTab({ kb, readOnly = false }: { kb: KB; readOnly?: boolean }) {
     if (r.ok) { toast("已删除"); void load(); if (detail?.doc.id === doc.id) setDetail(null); }
   };
 
+  /* ---- V7.6 多选批量删除 ---- */
+  const toggleOne = (id: string) => {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id); else next.add(id);
+      return next;
+    });
+  };
+  /** 全选/取消全选：只作用于**当前筛选结果**（filtered），不是整库 */
+  const toggleAll = (checked: boolean) => {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      for (const d of filtered) { if (checked) next.add(d.id); else next.delete(d.id); }
+      return next;
+    });
+  };
+  const delSelected = async () => {
+    const ids = [...selected];
+    if (!ids.length) return;
+    if (!window.confirm(
+      `确认删除选中的 ${ids.length} 篇文档？\n\n其分块与向量将一并清除，且不可恢复。`)) return;
+    setBusy(true);
+    try {
+      const r = await api("/api/knowledge/documents/batch-delete", {
+        method: "POST", body: JSON.stringify({ ids }),
+      });
+      if (r.ok) {
+        const d = await r.json().catch(() => null) as
+          { deleted?: number; skipped?: number[] | string[]; failed?: unknown[] } | null;
+        const nDel = d?.deleted ?? 0;
+        const nSkip = d?.skipped?.length ?? 0;
+        const nFail = d?.failed?.length ?? 0;
+        toast(`已删除 ${nDel} 篇` + (nSkip ? `，跳过 ${nSkip} 篇（无权限或已不存在）` : "")
+              + (nFail ? `，失败 ${nFail} 篇` : ""));
+        setSelected(new Set());
+        // 若正在看的分块面板对应的文档已被删，关掉它
+        if (detail && ids.includes(detail.doc.id)) setDetail(null);
+        void load();
+      } else {
+        let msg = `批量删除失败（HTTP ${r.status}）`;
+        try { const e = await r.json(); if (e?.detail) msg = typeof e.detail === "string" ? e.detail : JSON.stringify(e.detail); } catch { /* 忽略 */ }
+        toast(msg);
+      }
+    } catch {
+      toast("批量删除请求失败：网络错误或后端无响应");
+    } finally { setBusy(false); }
+  };
+
   /* 库头统计 + 工具栏过滤数据（从现有列表聚合，不发额外请求） */
   const totalChunks = docs.reduce((a, d) => a + (d.chunk_count || 0), 0);
   const latest = docs.reduce<string | null>((acc, d) => {
@@ -433,11 +583,26 @@ function DocsTab({ kb, readOnly = false }: { kb: KB; readOnly?: boolean }) {
       || summary.toLowerCase().includes(kwLower);
   });
 
+  // V7.6 多选：全选态 / 半选态（半选只能靠 DOM 的 indeterminate，React 没有对应属性）
+  const selAllRef = useRef<HTMLInputElement>(null);
+  const allChecked = filtered.length > 0 && filtered.every((d) => selected.has(d.id));
+  const someChecked = !allChecked && filtered.some((d) => selected.has(d.id));
+  useEffect(() => {
+    if (selAllRef.current) selAllRef.current.indeterminate = someChecked;
+  }, [someChecked]);
+
   return (
     <div className="kb-panel">
-      {/* 库头：库名 + 可见性徽章 + 统计 */}
+      {/* 库头：库名 + 个人库🧠标识 + 可见性徽章 + 统计 */}
       <header className="kb-lib-head">
-        <h2 className="kb-lib-name" title={kb.name}>{kb.name}</h2>
+        <h2 className="kb-lib-name" title={kb.name}>
+          {kb.is_personal ? "🧠 " : ""}{kb.name}
+        </h2>
+        {kb.is_personal && (
+          <span className="kb-vis private" title="个人记忆库：由对话记忆自动沉淀，始终参与检索">
+            个人记忆库
+          </span>
+        )}
         <span className={"kb-vis " + kb.visibility}>{kb.visibility === "global" ? "共享" : "私有"}</span>
         <span className="kb-lib-stats muted">
           {docs.length} 个文档 · {totalChunks} 片段 · 最近更新 {latest ? fmtDate(latest) : "—"}
@@ -484,6 +649,26 @@ function DocsTab({ kb, readOnly = false }: { kb: KB; readOnly?: boolean }) {
         ) : (
           <span className="muted" style={{ fontSize: 12.5 }}>👤 访客只读模式：仅可浏览与检索，不支持上传/修改</span>
         )}
+        {/* V7.6 多选批量删除：全选（仅作用于当前筛选结果）+ 删除选中 */}
+        {!readOnly && filtered.length > 0 && (
+          <label className="kb-selall" title="全选当前筛选出的文档">
+            <input ref={selAllRef} type="checkbox" checked={allChecked}
+              onChange={(e) => toggleAll(e.target.checked)} />
+            全选
+          </label>
+        )}
+        {!readOnly && selected.size > 0 && (
+          <>
+            <span className="muted" style={{ fontSize: 12.5 }}>已选 {selected.size} 篇</span>
+            <button className="btn btn-sm danger" disabled={busy} onClick={() => void delSelected()}
+              title="删除选中的文档（分块与向量一并清除）">
+              <Trash2 size={13} /> 删除选中
+            </button>
+            <button className="btn btn-sm ghost" disabled={busy} onClick={() => setSelected(new Set())}>
+              取消选择
+            </button>
+          </>
+        )}
         {filtered.length !== docs.length && <span className="muted" style={{ fontSize: 12 }}>筛选出 {filtered.length}/{docs.length} 篇</span>}
       </div>
 
@@ -525,8 +710,18 @@ function DocsTab({ kb, readOnly = false }: { kb: KB; readOnly?: boolean }) {
           const cat = (d.wiki_category || "").trim();
           return (
             <article key={d.id}
-              className={"doc-row" + (failed ? " row-err" : running ? " row-run" : "")}
+              className={"doc-row" + (failed ? " row-err" : running ? " row-run" : "")
+                + (selected.has(d.id) ? " row-sel" : "")}
               data-doc-id={d.id} onClick={() => void openDetail(d)}>
+              {/* V7.6 多选：stopPropagation 避免点复选框时顺带打开右侧分块面板 */}
+              {!readOnly && (
+                <label className="doc-row-check" onClick={(e) => e.stopPropagation()}
+                  title={selected.has(d.id) ? "取消选择" : "选择该文档"}>
+                  <input type="checkbox" checked={selected.has(d.id)}
+                    onChange={() => toggleOne(d.id)}
+                    aria-label={`选择文档 ${cleanTitle(d.file_name || d.title)}`} />
+                </label>
+              )}
               <span className="doc-type-ic" style={{ background: meta.color + "1a", color: meta.color }}>{meta.abbr}</span>
               <div className="doc-row-main">
                 <div className="doc-row-titleline">
@@ -563,7 +758,9 @@ function DocsTab({ kb, readOnly = false }: { kb: KB; readOnly?: boolean }) {
         })}
       </div>
 
-      {detail && <ChunkPanel detail={detail} onClose={() => setDetail(null)} />}
+      {detail && <ChunkPanel key={detail.doc.id} detail={detail}
+        highlightChunkId={detail.highlightChunkId}
+        onClose={() => setDetail(null)} />}
     </div>
   );
 }
@@ -579,7 +776,7 @@ function DocMetaPanel({ doc }: { doc: Doc }) {
   const [summaryText, setSummaryText] = useState(() => extractSummaryText(doc.wiki_summary));
   const [busy, setBusy] = useState(false);
 
-  const fmtTime = (t?: string | null) => (t ? t.replace("T", " ").slice(0, 16) : "—");
+  const fmtTime = (t?: string | null) => fmtCnTime(t);
   const fmtSize = (n?: number) =>
     !n ? "—" : n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`;
 
@@ -682,9 +879,17 @@ function DocMetaPanel({ doc }: { doc: Doc }) {
   );
 }
 
-/* ---------------- 分块面板（可审可干预） ---------------- */
-function ChunkPanel({ detail, onClose }: {
+/* ---------------- 分块面板（可审可干预） ----------------
+ * ⚠️ 这个组件（含内部的 DocMetaPanel）把 props 派生成 useState 初值：
+ *    chunks / metaFields / summary / summaryText
+ *   而 useState 的初值只在**首次挂载**时生效，之后 props 变化不会同步。
+ * 所以调用方**必须**传 key={doc.id} 强制换文档时重挂载，否则会出现
+ * 「点了另一篇文档，标题和基本信息变了，但摘要/分块还是上一篇的」。
+ * 参见下方两处 <ChunkPanel key={detail.doc.id} .../>。 */
+function ChunkPanel({ detail, highlightChunkId, onClose }: {
   detail: { doc: Doc; chunks: ChunkRow[] };
+  /** V7.4.2：从 AI 引用跳转进来时被命中的分块 id —— 打开后滚动到它并高亮 */
+  highlightChunkId?: string;
   onClose: () => void;
 }) {
   const [chunks, setChunks] = useState<ChunkRow[]>(detail.chunks);
@@ -696,6 +901,17 @@ function ChunkPanel({ detail, onClose }: {
     const saved = Number(localStorage.getItem("aitf_drawer_w"));
     return saved >= 320 && saved <= 1200 ? saved : 460;
   });
+
+  // V7.4.2：引用跳转定位 —— 等抽屉内容渲染完再滚到命中的分块
+  // （抽屉是 flex 滚动容器，直接同步 scrollIntoView 会因布局未完成而滚偏）
+  const hlRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (!highlightChunkId) return;
+    const timer = window.setTimeout(() => {
+      hlRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+    }, 150);
+    return () => window.clearTimeout(timer);
+  }, [highlightChunkId]);
 
   const startResize = (e: React.MouseEvent) => {
     e.preventDefault();
@@ -755,7 +971,9 @@ function ChunkPanel({ detail, onClose }: {
           <div className="kb-chunks-inner">
         {chunks.length === 0 && <div className="muted">该文档没有分块</div>}
         {chunks.map((c) => (
-          <div key={c.id} className="kb-chunk">
+          <div key={c.id}
+            ref={c.id === highlightChunkId ? hlRef : undefined}
+            className={"kb-chunk" + (c.id === highlightChunkId ? " kb-chunk-hl" : "")}>
             <div className="kb-chunk-head">
               <span className="kb-chunk-idx">{c.chunk_index + 1}</span>
               {c.context_header && <span className="muted" style={{ fontSize: 12, flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{c.context_header}</span>}
@@ -916,7 +1134,7 @@ function WikiTab({ kb, readOnly = false }: { kb: KB; readOnly?: boolean }) {
   );
   const totalChunks = items.reduce((a, s) => a + (s.chunk_count || 0), 0);
   const themeCount = Object.keys(catCounts).filter((c) => c !== "未分类").length;
-  const fmtDate = (t?: string | null) => t ? t.replace("T", " ").slice(0, 10) : "—";
+  const fmtDate = (t?: string | null) => fmtCnDate(t);
 
   return (
     /* M7：左栏侧栏降级为顶部筛选 chips，页面回到单栏（2 栏 → 1 内容栏） */
@@ -984,7 +1202,7 @@ function WikiTab({ kb, readOnly = false }: { kb: KB; readOnly?: boolean }) {
           );
         })}
       </div>
-      {detail && <ChunkPanel detail={detail} onClose={() => setDetail(null)} />}
+      {detail && <ChunkPanel key={detail.doc.id} detail={detail} onClose={() => setDetail(null)} />}
     </div>
   );
 }
@@ -1082,7 +1300,7 @@ function CreateDialog({ onClose, onCreated }: { onClose: () => void; onCreated: 
   };
 
   const goConfig = () => {
-    window.dispatchEvent(new CustomEvent("nav-to", { detail: "settings" }));
+    window.dispatchEvent(new CustomEvent("nav-to", { detail: "models" }));
     onClose();
   };
 

@@ -622,11 +622,37 @@ def vision_enrich(text: str, vision_client: OpenAICompatClient) -> tuple[str, in
 def test_connectivity(base_url: str, api_key: str, model: str, kind: str = "chat") -> dict:
     """发一条最小请求验证 Key / 端点 / 模型可用。
 
-    kind="chat"：POST {base_url}/chat/completions；kind="embedding"：POST {base_url}/embeddings。
+    kind="chat"：POST {base_url}/chat/completions
+    kind="embedding"：POST {base_url}/embeddings
+    kind="rerank"：POST {base_url}/rerank（OpenAI 风格，body: model / query / documents）
     """
     import time
     t0 = time.time()
     try:
+        if kind == "rerank":
+            import httpx
+            url = base_url.rstrip("/") + "/rerank"
+            resp = httpx.post(
+                url,
+                headers={"Authorization": f"Bearer {api_key}"},
+                json={
+                    "model": model,
+                    "query": "接口测试",
+                    "documents": ["接口连通性测试文档一", "接口连通性测试文档二"],
+                    "top_n": 2,
+                },
+                timeout=20.0,
+            )
+            if resp.status_code != 200:
+                raise LLMError(f"HTTP {resp.status_code}: {resp.text[:200]}")
+            data = resp.json()
+            hits = data.get("results") or data.get("data") or []
+            return {
+                "ok": True,
+                "latency_ms": round((time.time() - t0) * 1000),
+                "reply": f"重排返回 {len(hits)} 条",
+                "hits": len(hits),
+            }
         if kind == "embedding":
             import httpx
             url = base_url.rstrip("/") + "/embeddings"
@@ -648,8 +674,12 @@ def test_connectivity(base_url: str, api_key: str, model: str, kind: str = "chat
             }
         reply = OpenAICompatClient(base_url, api_key, model).chat(
             [{"role": "user", "content": "回复「ok」两个字即可。"}],
-            temperature=0, max_tokens=16,
-            enable_thinking=False,   # 连通测试只验 Key/端点/模型，无需思考（省时）
+            # 思考模型的 reasoning token 计入 max_tokens，且部分端点（如元景 MaaS 的
+            # deepseek-v4.1-flash）不认 enable_thinking，必先思考上百 token；给少了
+            # 预算全耗在思考上 → content 为空 → 被误判成「模型返回空内容」。
+            # 2000 足够覆盖思考链（连通测试只验 Key/端点/模型，不必给到对话的 128K）。
+            temperature=0, max_tokens=2000,
+            enable_thinking=False,   # 认这个参数的端点可少花思考预算
         )
         return {
             "ok": True,
@@ -658,3 +688,49 @@ def test_connectivity(base_url: str, api_key: str, model: str, kind: str = "chat
         }
     except LLMError as e:
         return {"ok": False, "latency_ms": round((time.time() - t0) * 1000), "error": str(e)[:300]}
+
+
+def rerank_documents(base_url: str, api_key: str, model: str,
+                     query: str, documents: list[str], top_n: int = 6) -> list[dict]:
+    """调用 OpenAI 风格 /rerank 端点做相关性精排（V7.6 两阶段检索第二阶段）。
+
+    入参：
+    - base_url / api_key / model：rerank 池候选的配置
+    - query：用户提问
+    - documents：待重排的文档正文列表（顺序与调用方候选一致）
+    - top_n：期望返回条数（传 len(documents) 时返回全量）
+
+    返回：按 relevance_score 降序的 [{"index", "score", "document"}]。
+    ``index`` 是 documents 中的原始下标，供调用方回映射；服务端裁剪返回量时
+    未出现的下标不会出现在结果里（调用方据此降级保留原顺序）。失败抛 LLMError。
+    """
+    import httpx
+    url = base_url.rstrip("/") + "/rerank"
+    resp = httpx.post(
+        url,
+        headers={"Authorization": f"Bearer {api_key}"},
+        json={
+            "model": model,
+            "query": query or "",
+            "documents": [d or "" for d in documents],
+            "top_n": top_n,
+        },
+        timeout=20.0,
+    )
+    if resp.status_code != 200:
+        raise LLMError(f"HTTP {resp.status_code}: {resp.text[:200]}")
+    data = resp.json()
+    hits = data.get("results") or data.get("data") or []
+    out: list[dict] = []
+    n = len(documents)
+    for h in hits:
+        idx = h.get("index")
+        score = h.get("relevance_score")
+        if idx is None or score is None:
+            continue
+        idx = int(idx)
+        if not (0 <= idx < n):
+            continue
+        out.append({"index": idx, "score": float(score), "document": documents[idx] or ""})
+    out.sort(key=lambda x: (-x["score"], x["index"]))
+    return out

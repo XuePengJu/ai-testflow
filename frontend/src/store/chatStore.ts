@@ -10,7 +10,7 @@ import { create } from "zustand";
 import { api, API, toast } from "../api/client";
 import { sseStream } from "../api/sse";
 import { getAuthSnapshot } from "../contexts/authState";
-import type { ChatDraft, CitationItem, Conversation, Task } from "../types";
+import type { ChatDraft, CitationItem, Conversation, KbBaseItem, MemoryState, Task } from "../types";
 
 export interface ChatMsg {
   id: string;
@@ -33,6 +33,10 @@ export interface ChatMsg {
   persona?: string;
   /** V4.1 引用溯源：SSE citations 事件回传的知识库命中条目（showCitations 时渲染） */
   citations?: CitationItem[];
+  /** 思考计时起点（首个思考/正文 token 到达的 Date.now()，ms）。流式态「已思考 Xs」与完成态「用时 Xs」共用 */
+  thinkStartedAt?: number;
+  /** 思考/首字总耗时（秒，保留 1 位小数）。done 时定格写入 */
+  thinkDuration?: number;
 }
 
 export interface HistoryItem {
@@ -112,8 +116,19 @@ interface ChatState {
 
   /** V5.8 知识库多选检索：勾选的库 id 列表（空 = 不检索）；跨会话保留，由 ChatPanel 知识库选择器驱动 */
   kbIds: string[];
+  /** V6.0 个人记忆库 id（/api/knowledge/bases 里 is_personal=true 且属主=我的库；null = 未拉到/不存在） */
+  personalKbId: string | null;
+  /** V7.4.1/V9.6 默认铺开按「用户身份(username)」记账：换账号时从头重铺，避免沿用上一用户的勾选；
+   *  同一用户内只铺一次，之后手动取消不会被反复加回。null = 尚未为任何用户铺开。 */
+  kbDefaultsUser: string | null;
+  /** V6.0 手动存入记忆库进行中（发起到轮询结束全程 true，期间按钮置灰防重复） */
+  memoryBusy: boolean;
+  /** V6.0/V7.4.1 幂等并入默认勾选：个人记忆库 + 全部共享(global)业务库（重复调用安全） */
+  ensureDefaultKbs: () => Promise<void>;
   toggleKb: (id: string) => void;
   clearKbs: () => void;
+  /** V6.0 手动「存入记忆库」：POST digest → 202 后轮询 state → done/failed/409/超限分别提示 */
+  digestMemory: (convId: string) => Promise<void>;
 
   refreshConversations: () => Promise<void>;
   loadConversation: (id: string) => Promise<void>;
@@ -151,14 +166,143 @@ export const useChatStore = create<ChatState>((set, get) => ({
   iterGenerating: false,
   inputFocusSeq: 0,
   kbIds: [],
+  personalKbId: null,
+  kbDefaultsUser: null,
+  memoryBusy: false,
+
+  async ensureDefaultKbs() {
+    // 无 token 直接跳过：登出/未登录时 ChatPanel 的 me?.id 依赖变化会重跑本函数，
+    // 裸调 /knowledge/bases 会 401（触发 console 错误 + aitf-logout-invalid 事件）
+    const snap = getAuthSnapshot();
+    if (!snap.token) return;
+    try {
+      const r = await api(API + "/knowledge/bases");
+      if (!r.ok) return;
+      const d = (await r.json()) as { items?: KbBaseItem[] };
+      const items = Array.isArray(d?.items) ? d.items : [];
+      // 个人库判定：admin 能看到所有人的记忆库，必须按属主过滤出「我的」那一个；
+      // 非 admin 后端列表只含 global + 自己的库，is_personal 即本人库。
+      const isAdmin = snap.me?.role === "admin";
+      const meId = snap.me?.id ?? null;
+      const isMine = (k: KbBaseItem) =>
+        !!k.is_personal && (!isAdmin || (k.user_id != null && k.user_id === meId));
+      const personal = items.find((k) => k?.id && isMine(k));
+
+      // V7.4.1/V9.6 默认铺开按「用户名」记账（username 比 id 稳：登录响应 id 先占位 -1，
+      // 靠 refreshMe 补真实 id；username 从响应即确定）。为什么要按用户记账：
+      // 旧版用全局布尔 kbDefaultsApplied，换账号（访客→登录）时不会重铺，
+      // 只在上一用户的勾选上「追加」新用户库 → 勾选串味（admin 看到 guest 库勾死）。
+      // 换用户 → 从头重铺；同一用户 → 只铺一次，之后手动取消不被反复加回。
+      const who = snap.me?.username ?? null;
+      if (get().kbDefaultsUser !== who) {
+        const fresh = new Set<string>();
+        if (personal?.id) fresh.add(personal.id);
+        for (const k of items) {
+          if (k?.id && !k.is_personal && k.visibility === "global") fresh.add(k.id);
+        }
+        set({
+          kbIds: [...fresh],
+          kbDefaultsUser: who,
+          personalKbId: personal?.id ?? null,
+        });
+        return;
+      }
+      // 同一用户幂等：个人库可能首次整理时才创建（或登录时 id 尚为占位 -1，
+      // refreshMe 拿到真实 id 后本函数重跑），此处补入并同步 personalKbId
+      if (personal?.id) {
+        if (!get().kbIds.includes(personal.id)) {
+          set({ kbIds: [...get().kbIds, personal.id] });
+        }
+        if (get().personalKbId !== personal.id) set({ personalKbId: personal.id });
+      }
+    } catch {
+      /* 拉取失败静默：个人库由服务端隐式并入检索，UI 下次打开再补 */
+    }
+  },
 
   toggleKb(id) {
+    // V6.0 个人记忆库强制勾选：点击/键盘触发都不改其状态
+    if (get().personalKbId === id) return;
     const cur = get().kbIds;
     set({ kbIds: cur.includes(id) ? cur.filter((k) => k !== id) : [...cur, id] });
   },
 
   clearKbs() {
-    set({ kbIds: [] });
+    // V6.0 「清空」只清附加库，个人记忆库保留（清完 re-add 个人库 id）
+    const pid = get().personalKbId;
+    set({ kbIds: pid ? [pid] : [] });
+  },
+
+  // V6.0 手动「存入记忆库」：发起 digest → 202 后每 2s 轮询 state（上限 45 次）。
+  // 轮询回调里校验当前 conversationId 与发起时一致，用户切换会话立即停止（防跨会话泄漏）；
+  // finally 必清 pending timer + 复位 memoryBusy，任何分支都不会卡死按钮。
+  async digestMemory(convId) {
+    if (!convId || get().memoryBusy) return;
+    const snap = getAuthSnapshot();
+    if (!snap.token || snap.me?.role === "guest") {
+      toast("注册后即可使用记忆库");
+      return;
+    }
+    set({ memoryBusy: true });
+    let timer: number | null = null;
+    try {
+      const r = await api(`${API}/conversations/${convId}/memory/digest`, { method: "POST" }).catch(() => null);
+      if (!r) {
+        toast("网络错误，发起整理失败，请稍后重试");
+        return;
+      }
+      if (r.status === 409) {
+        toast("该会话正在整理中，请稍候");
+        return;
+      }
+      if (r.status === 403) {
+        // 访客/无权限：后端 detail「注册后即可使用记忆库」，读不到用默认文案
+        let detail = "注册后即可使用记忆库";
+        try {
+          const j = (await r.json()) as { detail?: string };
+          if (j?.detail) detail = j.detail;
+        } catch { /* 非 JSON 错误体 */ }
+        toast(detail);
+        return;
+      }
+      if (!r.ok) {
+        let msg = "发起整理失败";
+        try {
+          const j = (await r.json()) as { detail?: string };
+          if (j?.detail) msg = j.detail;
+        } catch { /* 非 JSON 错误体 */ }
+        toast(msg);
+        return;
+      }
+      toast("正在整理本会话…");
+      for (let i = 0; i < 45; i++) {
+        await new Promise<void>((res) => {
+          timer = window.setTimeout(res, 2000);
+        });
+        timer = null;
+        // 切会话立即停止：结果归属旧会话，不再打扰当前界面
+        if (get().conversationId !== convId) return;
+        const sr = await api(`${API}/conversations/${convId}/memory/state`).catch(() => null);
+        if (!sr || !sr.ok) continue; // 单次轮询失败不终止，等下一轮
+        const st = (await sr.json()) as MemoryState;
+        if (st.status === "done") {
+          toast("已存入记忆库");
+          void get().ensureDefaultKbs(); // 幂等并入（首次整理时个人库可能刚创建）
+          // 通知界面刷新库列表（ChatPanel 监听后重拉 bases，让 🧠 徽章/计数即时可见）
+          window.dispatchEvent(new CustomEvent("kb-refresh"));
+          return;
+        }
+        if (st.status === "failed") {
+          toast("整理失败：" + (st.error || "未知原因"));
+          return;
+        }
+        // running / idle：继续等下一轮
+      }
+      toast("整理耗时较长，请稍后在「知识库」页查看结果");
+    } finally {
+      if (timer !== null) window.clearTimeout(timer);
+      set({ memoryBusy: false });
+    }
   },
 
   async refreshConversations() {
@@ -290,6 +434,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
           {
             id: nextId(), role: "assistant", content: "", thinking: "",
             state: "done", task: child,
+            // 迭代产物无流式思考，不参与计时（thinkDuration 省略 → 面板不显示「用时」）
+            thinkStartedAt: undefined,
           },
         ],
         // chip 指向新子任务：连续补充时版本链 v2 → v3 继续递增；清空累积，重新沟通
@@ -436,6 +582,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
       id: nextId(), role: "assistant", content: "", thinking: "", state: "streaming",
       // 回复身份取第一个选中角色（多选时第一个生效）
       persona: draft.roles?.[0] || "qa",
+      // 发送即起表：阶段①（等待首 token）的计时从点发送那一刻算，首 token 到达后被覆盖为真起点
+      thinkStartedAt: Date.now(),
     };
     const convId = get().conversationId || "";
     set({
@@ -468,6 +616,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
     let fullText = "";
     let streamThink = ""; // 上游独立字段（reasoning_content）累积的思考内容
+    let startedAt = 0;   // 首 token 计时起点：首个 delta/think 到达时起表（一次）
     try {
       // 有附件时先单独上传拿 file_id（SSE 流没法带 multipart），
       // 后端抽取文档文本后在对话时注入，AI 才能读到文档内容
@@ -505,6 +654,12 @@ export const useChatStore = create<ChatState>((set, get) => ({
         aborter.signal,
         {
           onEvent(ev) {
+            // 首 token 到达即起表（「已思考/已等待 Xs」的时间真源）
+            if (!startedAt && (ev.event === "delta" || ev.event === "think")) {
+              startedAt = Date.now();
+              // 覆盖发送时刻的占位起点为真首 token 时刻（done 定格耗时的基准）
+              patchAi({ thinkStartedAt: startedAt });
+            }
             if (ev.event === "delta") {
               fullText += String(ev.data.content || "");
               const parsed = splitThink(fullText);
@@ -542,6 +697,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
                 state: "done",
                 source: typeof ev.data.source === "string" ? ev.data.source : undefined,
                 draft: { ...draft, text: draft.text || text },
+                // 思考耗时定格：done 必到，起点必在首个 token 时建好
+                thinkDuration: startedAt ? Math.max(0, (Date.now() - startedAt) / 1000) : undefined,
               });
             }
           },

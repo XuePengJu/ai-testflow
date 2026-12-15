@@ -20,6 +20,7 @@ import {
 } from "../../api/client";
 import type { QualityHistoryPoint, QualityRunStatus, QualitySummary } from "../../types";
 import { CASE_ZH } from "./qualityCaseZh";
+import { fmtCnFull, fmtCnTime } from "../../utils/time";
 
 const PCT_KEYS = ["pass_rate", "coverage_pct"] as const;
 
@@ -87,8 +88,8 @@ const suiteStateIcon = (s: string) =>
 const suiteStateColor = (s: string) =>
   s === "passed" ? "#00b42a" : s === "failed" || s === "error" ? "#d83931" : s === "running" ? "#165dff" : "#c9cdd4";
 
-/** 分段采集时间显示：ISO → MM-DD HH:MM */
-const segTime = (ts?: string) => (ts ? ts.slice(5, 16).replace("T", " ") : "—");
+/** 分段采集时间显示：ISO(UTC naive) → 北京时间 MM-DD HH:MM（V5.14.3 时区修复） */
+const segTime = (ts?: string) => fmtCnTime(ts);
 
 export default function QualityBoard({ canRun = false }: { canRun?: boolean }) {
   const [summary, setSummary] = useState<QualitySummary | null>(null);
@@ -367,7 +368,7 @@ export default function QualityBoard({ canRun = false }: { canRun?: boolean }) {
             ? `后台执行中（${status?.message || status?.stage || "准备"}）…完成后自动刷新`
             : (
               <>
-                {`上次聚合：${summary.generated_at.slice(0, 19).replace("T", " ")} · pytest 耗时 ${(p.duration_ms / 1000).toFixed(1)}s`}
+                {`上次聚合：${fmtCnFull(summary.generated_at)} · pytest 耗时 ${(p.duration_ms / 1000).toFixed(1)}s`}
                 {p.segments && (
                   <span style={{ color: "#86909c" }}>
                     {" · 分段采集：核心接口 "}{segTime(p.segments.api)}
@@ -685,7 +686,7 @@ export default function QualityBoard({ canRun = false }: { canRun?: boolean }) {
               )))}
               {history.map((pt, i) => (
                 <text key={pt.ts} x={x(i)} y={H - 6} fontSize={9} fill="#8f959e" textAnchor="middle">
-                  {pt.ts.slice(5, 16).replace("T", " ")}
+                  {fmtCnTime(pt.ts)}
                 </text>
               ))}
             </svg>
@@ -708,7 +709,7 @@ export default function QualityBoard({ canRun = false }: { canRun?: boolean }) {
                 }} data-testid="quality-trend-tip">
                   <div style={{ fontWeight: 600 }}>
                     {partial ? `部分运行（${(pt.scopes || []).join(" + ") || "范围未知"}）` : "全量运行"}
-                    <span style={{ opacity: .7, fontWeight: 400, marginLeft: 6 }}>{pt.ts.slice(5, 16).replace("T", " ")}</span>
+                    <span style={{ opacity: .7, fontWeight: 400, marginLeft: 6 }}>{fmtCnTime(pt.ts)}</span>
                   </div>
                   <div>通过率 <b style={{ color: "#4cceff" }}>{pt.pass_rate}%</b> · 覆盖率 <b style={{ color: "#7be188" }}>{pt.coverage_pct}%</b></div>
                   <div style={{ opacity: .85 }}>e2e {pt.e2e_passed}/{pt.e2e_total} 套件通过</div>

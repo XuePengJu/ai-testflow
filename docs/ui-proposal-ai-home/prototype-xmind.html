@@ -1,0 +1,353 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>方向 C · 任务详情 / 思维导图专注布局（Xmind 满宽）</title>
+<style>
+  :root{
+    --bg:#E9ECF4; --surface:#FFFFFF; --surface-2:#F7F8FC;
+    --line:#DFE3EE; --line-strong:#CBD1E0;
+    --ink-900:#12141C; --ink-700:#363D4E; --ink-500:#5F6779; --ink-400:#8C94A6;
+    --brand-50:#EEEDFD; --brand-100:#DFDCFB; --brand-200:#C5BFF7;
+    --brand-500:#635BFF; --brand-600:#4B45D6; --brand-700:#3B35B5;
+    --brand-grad:linear-gradient(135deg,#635BFF 0%,#4B7BF5 100%);
+    --ok-600:#0E9F6E; --ok-50:#E8F8F1;
+    --warn-600:#B45309; --warn-50:#FEF3E6;
+    --danger-600:#D92D20; --danger-50:#FEECEB;
+    --shadow-xs:0 1px 2px rgba(18,20,28,.05);
+    --shadow-float:0 8px 24px -12px rgba(18,20,28,.28),0 1px 2px rgba(18,20,28,.06);
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%;margin:0}
+  body{
+    font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","HarmonyOS Sans SC","Microsoft YaHei",sans-serif;
+    font-size:13px;color:var(--ink-900);background:var(--surface);-webkit-font-smoothing:antialiased;
+    overflow:hidden;
+  }
+  button{font-family:inherit;cursor:pointer}
+  .ic{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+
+  /* ===== 专注布局：无全局 rail、无历史会话栏，整个视口给任务详情 ===== */
+  .task-page{height:100vh;height:100dvh;display:flex;flex-direction:column;background:var(--surface)}
+
+  /* ---- 顶栏 48px ---- */
+  .task-head{
+    flex:none;height:48px;display:flex;align-items:center;gap:10px;padding:0 16px;
+    background:var(--surface);border-bottom:1px solid var(--line);
+  }
+  .icon-ghost{
+    width:32px;height:32px;border-radius:8px;border:0;background:transparent;color:var(--ink-500);
+    display:grid;place-items:center;padding:0;flex:none;transition:background .15s,color .15s;
+  }
+  .icon-ghost:hover{background:#F1F3F9;color:var(--ink-900)}
+  .back-btn{
+    display:inline-flex;align-items:center;gap:5px;height:30px;padding:0 10px;border-radius:8px;
+    border:1px solid var(--line);background:#fff;color:var(--ink-700);font-size:12.5px;font-weight:500;
+    flex:none;transition:border-color .15s,color .15s,background .15s;
+  }
+  .back-btn:hover{border-color:var(--brand-200);color:var(--brand-700);background:var(--brand-50)}
+  .head-divider{width:1px;height:18px;background:var(--line);flex:none;margin:0 2px}
+  .task-title{
+    font-size:15px;font-weight:650;color:var(--ink-900);letter-spacing:.005em;
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;
+  }
+  .pill{
+    flex:none;height:22px;line-height:22px;padding:0 8px;border-radius:999px;font-size:11px;font-weight:600;white-space:nowrap;
+  }
+  .pill-ver{background:var(--brand-50);color:var(--brand-700)}
+  .pill-ok{background:var(--ok-50);color:var(--ok-600)}
+  .head-meta{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--ink-400);white-space:nowrap;margin-left:2px}
+  .head-meta .dot{color:#C6CCDA}
+  .head-spacer{flex:1;min-width:8px}
+  .btn-primary{
+    display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 12px;border-radius:9px;border:0;
+    background:var(--brand-600);color:#fff;font-size:12.5px;font-weight:600;flex:none;
+    box-shadow:0 4px 10px -4px rgba(75,69,214,.45);transition:background .15s;
+  }
+  .btn-primary:hover{background:var(--brand-700)}
+  .btn-primary .ic{width:14px;height:14px}
+
+  /* ---- Tab 行 42px ---- */
+  .task-tabs{
+    flex:none;height:42px;display:flex;align-items:center;gap:2px;padding:0 16px;
+    background:var(--surface);border-bottom:1px solid var(--line);
+  }
+  .dtab{
+    height:42px;padding:0 13px;border:0;background:none;color:var(--ink-500);font-size:13px;font-weight:500;
+    border-bottom:2px solid transparent;margin-bottom:-1px;transition:color .15s,border-color .15s;
+  }
+  .dtab:hover{color:var(--ink-900)}
+  .dtab.active{color:var(--brand-700);font-weight:600;border-bottom-color:var(--brand-600)}
+  .dtab .cnt{color:var(--ink-400);font-weight:500}
+  .dtab.active .cnt{color:var(--brand-500)}
+  .mm-hint{margin-left:auto;font-size:12px;color:var(--ink-400);white-space:nowrap}
+
+  /* ---- 思维导图画布：满宽满高、无外框 = 100% 视口宽 ---- */
+  .map-viewport{
+    position:relative;flex:1;min-height:0;overflow:hidden;
+    background:
+      radial-gradient(900px 420px at 52% 46%,rgba(99,91,255,.055),rgba(99,91,255,0) 70%),
+      radial-gradient(#D4D9E6 1px,transparent 1.2px) 0 0/22px 22px,
+      #F7F8FC;
+  }
+  .map-stage{position:absolute;inset:0}
+  .connectors{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+  .connectors path{fill:none;stroke:#C7CEDD;stroke-width:1.6;stroke-linecap:round}
+
+  .node{
+    position:absolute;background:#fff;border:1px solid #DCE1EE;border-radius:10px;
+    padding:8px 11px;font-size:12px;line-height:1.5;color:var(--ink-700);
+    box-shadow:0 1px 2px rgba(18,20,28,.05);overflow:hidden;
+  }
+  .node .n-title{font-weight:600;color:var(--ink-900);font-size:12.5px;line-height:1.45}
+  .node .n-sub{font-size:11.5px;color:var(--ink-500);margin-top:2px}
+  .node .n-tags{display:flex;gap:4px;margin-top:5px}
+  .tag{font-size:10px;font-weight:600;line-height:16px;padding:0 5px;border-radius:4px;background:#F0F2F8;color:var(--ink-500)}
+  .tag.pri{background:var(--warn-50);color:var(--warn-600)}
+  .tag.abn{background:var(--danger-50);color:var(--danger-600)}
+  .tag.pos{background:var(--ok-50);color:var(--ok-600)}
+  .node .n-tag{
+    display:inline-block;font-size:10px;font-weight:600;line-height:16px;padding:0 5px;border-radius:4px;margin-bottom:4px;
+  }
+  .n-tag.pre{background:var(--brand-50);color:var(--brand-700)}
+  .n-tag.step{background:#EAF1FF;color:#2D5CC9}
+  .n-tag.exp{background:var(--ok-50);color:var(--ok-600)}
+  .node.root{
+    background:var(--brand-grad);border:0;color:#fff;border-radius:12px;
+    box-shadow:0 10px 22px -10px rgba(75,69,214,.55),inset 0 1px 0 rgba(255,255,255,.25);
+    display:flex;flex-direction:column;justify-content:center;align-items:center;text-align:center;
+    padding:8px 14px;
+  }
+  .node.root .n-title{color:#fff;font-size:13.5px;line-height:1.35}
+  .node.root .n-sub{color:rgba(255,255,255,.78);font-size:11px;margin-top:2px}
+  .node.module{
+    background:var(--brand-50);border:1px solid var(--brand-100);color:var(--brand-700);
+    display:flex;align-items:center;justify-content:center;font-weight:600;font-size:12.5px;
+    box-shadow:none;
+  }
+  .node.case{border-left:3px solid var(--brand-500)}
+  .node.field{padding:7px 10px;background:#fff}
+
+  /* ---- 画布底部悬浮控件（替代原先占一行的 footer 控件区） ---- */
+  .canvas-controls{
+    position:absolute;right:18px;bottom:18px;display:flex;align-items:center;gap:2px;
+    height:42px;padding:4px;border-radius:12px;background:#fff;border:1px solid var(--line);
+    box-shadow:var(--shadow-float);z-index:5;
+  }
+  .cc-dl{
+    display:inline-flex;align-items:center;gap:5px;height:32px;padding:0 10px;border:0;border-radius:8px;
+    background:transparent;color:var(--ink-700);font-size:12.5px;font-weight:500;transition:background .15s,color .15s;
+  }
+  .cc-dl:hover{background:var(--brand-50);color:var(--brand-700)}
+  .cc-dl .ic{width:14px;height:14px}
+  .cc-sep{width:1px;height:18px;background:var(--line);margin:0 4px;flex:none}
+  .cc-btn{
+    width:32px;height:32px;border:0;border-radius:8px;background:transparent;color:var(--ink-500);
+    display:grid;place-items:center;padding:0;transition:background .15s,color .15s;
+  }
+  .cc-btn:hover{background:#F1F3F9;color:var(--ink-900)}
+  .cc-pct{
+    min-width:48px;height:32px;padding:0 6px;border:0;border-radius:8px;background:transparent;
+    color:var(--ink-700);font-size:12px;font-weight:600;font-variant-numeric:tabular-nums;
+  }
+  .cc-pct:hover{background:#F1F3F9;color:var(--brand-700)}
+
+  /* ---- 画布左下提示胶囊 ---- */
+  .canvas-tip{
+    position:absolute;left:18px;bottom:18px;display:inline-flex;align-items:center;gap:6px;
+    height:30px;padding:0 11px;border-radius:999px;background:rgba(255,255,255,.86);
+    border:1px solid var(--line);color:var(--ink-500);font-size:11.5px;backdrop-filter:blur(6px);
+    box-shadow:var(--shadow-xs);z-index:5;
+  }
+  .canvas-tip .ic{width:13px;height:13px;color:var(--ink-400)}
+
+  /* ---- 保留原有全局导航入口：左上角按钮打开导航抽屉（原型展示浮层态） ---- */
+  .nav-drawer{
+    position:fixed;inset:0 auto 0 0;width:220px;background:#F4F5FA;border-right:1px solid var(--line);
+    padding:14px 12px;display:flex;flex-direction:column;gap:4px;z-index:40;
+    transform:translateX(-105%);transition:transform .22s ease;box-shadow:8px 0 28px rgba(18,20,28,.16);
+  }
+  .nav-drawer.open{transform:none}
+  .nd-head{display:flex;align-items:center;gap:9px;padding:2px 6px 12px}
+  .nd-logo{width:30px;height:30px;border-radius:9px;background:var(--brand-grad);color:#fff;display:grid;place-items:center}
+  .nd-name{font-size:14.5px;font-weight:700}
+  .nd-group{font-size:11px;font-weight:600;letter-spacing:.08em;color:var(--ink-400);padding:10px 8px 4px}
+  .nd-item{
+    display:flex;align-items:center;gap:9px;height:36px;padding:0 10px;border:0;border-radius:9px;
+    background:none;color:var(--ink-700);font-size:13px;font-weight:500;text-align:left;
+  }
+  .nd-item .ic{color:var(--ink-500)}
+  .nd-item:hover{background:#E9ECF4;color:var(--ink-900)}
+  .nd-item.active{background:#fff;color:var(--brand-700);font-weight:600;box-shadow:var(--shadow-xs)}
+  .nd-item.active .ic{color:var(--brand-600)}
+  .nav-backdrop{position:fixed;inset:0;background:rgba(18,20,28,.32);z-index:35;opacity:0;pointer-events:none;transition:opacity .2s}
+  .nav-backdrop.show{opacity:1;pointer-events:auto}
+
+  @media (max-width:900px){
+    .head-meta{display:none}
+    .mm-hint{display:none}
+  }
+</style>
+</head>
+<body>
+<svg style="display:none" aria-hidden="true">
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></symbol>
+  <symbol id="i-menu" viewBox="0 0 24 24"><line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="18" x2="20" y2="18"/></symbol>
+  <symbol id="i-arrow-left" viewBox="0 0 24 24"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></symbol>
+  <symbol id="i-chat" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></symbol>
+  <symbol id="i-library" viewBox="0 0 24 24"><path d="m16 6 4 14"/><path d="M12 6v14"/><path d="M8 8v12"/><path d="M4 4v16"/></symbol>
+  <symbol id="i-flask" viewBox="0 0 24 24"><path d="M10 2v7.5a2 2 0 0 1-.2.9L4.7 20.6a1 1 0 0 0 .9 1.4h12.8a1 1 0 0 0 .9-1.4l-5.1-10.2a2 2 0 0 1-.2-.9V2"/><path d="M8.5 2h7"/><path d="M7 16h10"/></symbol>
+  <symbol id="i-book" viewBox="0 0 24 24"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></symbol>
+  <symbol id="i-cpu" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3"/></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></symbol>
+  <symbol id="i-maximize" viewBox="0 0 24 24"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></symbol>
+  <symbol id="i-minus" viewBox="0 0 24 24"><line x1="5" y1="12" x2="19" y2="12"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></symbol>
+  <symbol id="i-crosshair" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><line x1="12" y1="2" x2="12" y2="6"/><line x1="12" y1="18" x2="12" y2="22"/><line x1="2" y1="12" x2="6" y2="12"/><line x1="18" y1="12" x2="22" y2="12"/><circle cx="12" cy="12" r="2"/></symbol>
+  <symbol id="i-move" viewBox="0 0 24 24"><polyline points="5 9 2 12 5 15"/><polyline points="9 5 12 2 15 5"/><polyline points="15 19 12 22 9 19"/><polyline points="19 9 22 12 19 15"/><line x1="2" y1="12" x2="22" y2="12"/><line x1="12" y1="2" x2="12" y2="22"/></symbol>
+</svg>
+
+<div class="nav-backdrop" id="navBackdrop"></div>
+<aside class="nav-drawer" id="navDrawer" aria-label="全局导航（浮层）">
+  <div class="nd-head"><div class="nd-logo"><svg class="ic"><use href="#i-shield"/></svg></div><div class="nd-name">AgentTest</div></div>
+  <div class="nd-group">工作区</div>
+  <button class="nd-item"><svg class="ic"><use href="#i-chat"/></svg>AI 会话</button>
+  <button class="nd-item active"><svg class="ic"><use href="#i-library"/></svg>用例库</button>
+  <button class="nd-item"><svg class="ic"><use href="#i-flask"/></svg>测试中心</button>
+  <button class="nd-item"><svg class="ic"><use href="#i-book"/></svg>知识库</button>
+  <div class="nd-group">设置</div>
+  <button class="nd-item"><svg class="ic"><use href="#i-cpu"/></svg>模型配置</button>
+</aside>
+
+<div class="task-page">
+  <header class="task-head">
+    <button class="icon-ghost" id="navBtn" aria-label="打开应用导航" title="应用导航"><svg class="ic"><use href="#i-menu"/></svg></button>
+    <button class="back-btn"><svg class="ic" style="width:14px;height:14px"><use href="#i-arrow-left"/></svg>用例库</button>
+    <span class="head-divider"></span>
+    <div class="task-title">采购入库管理边界异常测试</div>
+    <span class="pill pill-ver">v1</span>
+    <span class="pill pill-ok">✓ 已完成</span>
+    <div class="head-meta">
+      <span>12 个用例</span><span class="dot">·</span><span>耗时 8.4s</span><span class="dot">·</span><span>业务用例</span>
+    </div>
+    <div class="head-spacer"></div>
+    <button class="btn-primary"><svg class="ic"><use href="#i-chat"/></svg>继续优化（回到会话）</button>
+  </header>
+
+  <div class="task-tabs">
+    <button class="dtab active">思维导图</button>
+    <button class="dtab">用例列表 <span class="cnt">（12）</span></button>
+    <button class="dtab">导出</button>
+    <button class="dtab">自动化</button>
+  </div>
+
+  <div class="map-viewport">
+    <div class="map-stage">
+      <svg class="connectors" viewBox="0 0 1440 810" preserveAspectRatio="xMinYMin meet" aria-hidden="true">
+        <!-- root → modules -->
+        <path d="M194 405 C 230 405, 244 150, 280 150"/>
+        <path d="M194 405 L 280 405"/>
+        <path d="M194 405 C 230 405, 244 651, 280 651"/>
+        <!-- modules → cases -->
+        <path d="M412 150 C 448 150, 464 77, 500 77"/>
+        <path d="M412 150 C 448 150, 464 207, 500 207"/>
+        <path d="M412 405 L 500 405"/>
+        <path d="M412 651 L 500 651"/>
+        <!-- A1 → fields -->
+        <path d="M732 77 C 766 77, 776 36, 810 36"/>
+        <path d="M732 77 C 766 77, 776 124, 810 124"/>
+        <path d="M1046 124 C 1080 124, 1088 133, 1120 133"/>
+        <!-- B1 → fields -->
+        <path d="M732 405 C 766 405, 776 372, 810 372"/>
+        <path d="M1046 372 C 1080 372, 1088 429, 1120 429"/>
+        <!-- C1 → fields -->
+        <path d="M732 651 C 766 651, 776 608, 810 608"/>
+        <path d="M1046 608 C 1080 608, 1088 665, 1120 665"/>
+      </svg>
+
+      <!-- root -->
+      <div class="node root" style="left:44px;top:370px;width:150px;height:70px">
+        <div class="n-title">采购入库管理</div>
+        <div class="n-sub">边界异常测试</div>
+      </div>
+
+      <!-- modules -->
+      <div class="node module" style="left:280px;top:129px;width:132px;height:42px">入库单创建</div>
+      <div class="node module" style="left:280px;top:384px;width:132px;height:42px">质检与上架</div>
+      <div class="node module" style="left:280px;top:630px;width:132px;height:42px">库存更新</div>
+
+      <!-- cases -->
+      <div class="node case" style="left:500px;top:52px;width:232px;height:50px">
+        <div class="n-title">TC-01 入库数量超过采购数量</div>
+        <div class="n-tags"><span class="tag pri">P0</span><span class="tag abn">异常</span></div>
+      </div>
+      <div class="node case" style="left:500px;top:182px;width:232px;height:50px">
+        <div class="n-title">TC-02 未关联采购订单入库</div>
+        <div class="n-tags"><span class="tag pri">P1</span><span class="tag abn">异常</span></div>
+      </div>
+      <div class="node case" style="left:500px;top:380px;width:232px;height:50px">
+        <div class="n-title">TC-03 质检不合格可退货</div>
+        <div class="n-tags"><span class="tag pri">P1</span><span class="tag">业务规则</span></div>
+      </div>
+      <div class="node case" style="left:500px;top:626px;width:232px;height:50px">
+        <div class="n-title">TC-04 入库后库存实时扣减</div>
+        <div class="n-tags"><span class="tag pri">P0</span><span class="tag pos">正向</span></div>
+      </div>
+
+      <!-- fields A1 -->
+      <div class="node field" style="left:810px;top:14px;width:236px;height:44px">
+        <span class="n-tag pre">前置条件</span>
+        <div>存在已审核且未入库完毕的采购订单</div>
+      </div>
+      <div class="node field" style="left:810px;top:76px;width:236px;height:96px">
+        <span class="n-tag step">操作步骤</span>
+        <div>1. 新建入库单，数量填大于采购订单数量<br/>2. 点击保存</div>
+      </div>
+      <div class="node field" style="left:1120px;top:95px;width:236px;height:76px">
+        <span class="n-tag exp">预期结果</span>
+        <div>提示「入库数量不可超采购数量」，单据不保存</div>
+      </div>
+
+      <!-- fields B1 -->
+      <div class="node field" style="left:810px;top:344px;width:236px;height:56px">
+        <span class="n-tag step">操作步骤</span>
+        <div>1. 质检判定不合格并提交退货</div>
+      </div>
+      <div class="node field" style="left:1120px;top:404px;width:236px;height:50px">
+        <span class="n-tag exp">预期结果</span>
+        <div>自动生成退货单，库存不增加</div>
+      </div>
+
+      <!-- fields C1 -->
+      <div class="node field" style="left:810px;top:580px;width:236px;height:56px">
+        <span class="n-tag step">操作步骤</span>
+        <div>1. 保存入库单后查询对应商品库存</div>
+      </div>
+      <div class="node field" style="left:1120px;top:640px;width:236px;height:50px">
+        <span class="n-tag exp">预期结果</span>
+        <div>库存实时增加对应入库数量</div>
+      </div>
+    </div>
+
+    <div class="canvas-tip"><svg class="ic"><use href="#i-move"/></svg>拖拽画布平移 · Ctrl/⌘ + 滚轮缩放</div>
+    <div class="canvas-controls">
+      <button class="cc-dl"><svg class="ic"><use href="#i-download"/></svg>导出 XMind</button>
+      <span class="cc-sep"></span>
+      <button class="cc-btn" title="全屏查看"><svg class="ic"><use href="#i-maximize"/></svg></button>
+      <button class="cc-btn" title="缩小"><svg class="ic"><use href="#i-minus"/></svg></button>
+      <button class="cc-pct" title="点击回到 100%">100%</button>
+      <button class="cc-btn" title="放大"><svg class="ic"><use href="#i-plus"/></svg></button>
+      <button class="cc-btn" title="回到中心"><svg class="ic"><use href="#i-crosshair"/></svg></button>
+    </div>
+  </div>
+</div>
+
+<script>
+  const navBtn=document.getElementById('navBtn'), drawer=document.getElementById('navDrawer'), bd=document.getElementById('navBackdrop');
+  navBtn.addEventListener('click',()=>{drawer.classList.add('open');bd.classList.add('show');});
+  bd.addEventListener('click',()=>{drawer.classList.remove('open');bd.classList.remove('show');});
+  document.addEventListener('keydown',e=>{if(e.key==='Escape'){drawer.classList.remove('open');bd.classList.remove('show');}});
+</script>
+</body>
+</html>

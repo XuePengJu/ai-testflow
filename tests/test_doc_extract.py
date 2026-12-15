@@ -79,7 +79,10 @@ def test_supported_exts():
     assert is_supported("plain.txt")
     assert is_supported("报表.xlsx")        # V4.0 支持 Excel（openpyxl）
     assert is_supported("库存表.xls")
-    assert not is_supported("data.csv")
+    assert is_supported("data.csv")          # V9 同步：支持 csv/json/doc
+    assert is_supported("data.json")
+    assert is_supported("旧文档.doc")
+    assert not is_supported("data.exe")
     assert not is_supported("无扩展名")
 
 
@@ -127,7 +130,7 @@ def test_extract_pdf(tmp_path):
 
 
 def test_extract_unsupported_raises(tmp_path):
-    p = tmp_path / "数据.csv"
+    p = tmp_path / "数据.exe"
     p.write_bytes(b"PK\x03\x04")
     with pytest.raises(UnsupportedFormatError):
         extract_text(p)
@@ -215,7 +218,7 @@ def test_upload_rejects_unsupported(client, accounts):
     tok = accounts["user"]["token"]
     r = client.post(
         "/api/files",
-        files={"file": ("数据.csv", b"a,b\n1,2", "text/csv")},
+        files={"file": ("数据.exe", b"MZ\x00\x00", "application/octet-stream")},
         headers={"Authorization": "Bearer " + tok},
     )
     assert r.status_code == 400
@@ -248,7 +251,7 @@ def test_create_task_rejects_unsupported_file(client, accounts):
     tok = accounts["user"]["token"]
     r = client.post(
         "/api/tasks",
-        files={"file": ("数据.csv", b"a,b\n1,2", "text/csv")},
+        files={"file": ("数据.exe", b"MZ\x00\x00", "application/octet-stream")},
         data={"text": "", "kind": "business"},
         headers={"Authorization": "Bearer " + tok},
     )

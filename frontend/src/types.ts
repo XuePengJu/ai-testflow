@@ -70,6 +70,12 @@ export interface CitationItem {
   context_header: string;
   snippet: string;
   score: number | null;
+  /** V6.0 命中来源为个人记忆库 */
+  personal?: boolean;
+  /** V7.2 命中来源为记忆条目（条目 id） */
+  memory_item_id?: string;
+  /** V7.4.1 命中通道：hybrid/vector/keyword */
+  hit_channel?: string;
 }
 
 /** 与 app/schemas/task.py:StepLogOut 对齐 */
@@ -100,6 +106,16 @@ export interface CaseItem {
   test_data?: string;
 }
 
+/** V1.3：生成过程中「已产出用例」预览（后端 partial_cases，未做 TC 编号） */
+export interface PreviewCase {
+  /** 预览阶段无编号（最终编号在收尾统一重排），可能缺省 */
+  case_id?: string;
+  title: string;
+  module?: string;
+  case_type?: string;
+  priority?: string;
+}
+
 /** 与 app/schemas/task.py:TaskOut 对齐（列表接口 cases 为 []） */
 export interface Task {
   id: string;
@@ -118,12 +134,17 @@ export interface Task {
   conversation_id?: string | null;
   /** M3 全链路：e2e 任务绑定的被测系统 id（契约 3 TaskOut 增量） */
   target_id?: string | null;
+  /** 站点归档：被测系统名称 / 地址（target 已删除时为 null） */
+  target_name?: string | null;
+  target_url?: string | null;
   /** M3：该任务已有自动化脚本（详情抽屉显示「自动化」Tab 的依据） */
   has_auto?: boolean;
   created_at?: string | null;
   finished_at?: string | null;
   steps: StepLog[];
   cases?: CaseItem[];
+  /** V1.3 生成过程可见性：running 期已产出用例（详情接口返回，列表接口对活跃任务返回） */
+  partial_cases?: PreviewCase[];
 }
 
 /** 聊天输入草稿（流式回复完成后「生成测试用例」消费） */
@@ -234,8 +255,10 @@ export interface LLMEffective {
   vision: { provider: string; provider_label: string; base_url: string; model: string } | null;
   embedding?: { provider: string; provider_label: string; base_url: string; model: string } | null;
   embedding_source?: string;
-  /** V5.1 P1：三槽池现状（effective 走 get_current_user，访客也能拿到条数） */
-  pools?: Partial<Record<"text" | "vision" | "embedding", LLMPoolStats>>;
+  /** V5.13：重排模型（rerank）当前生效项；未配置为 null */
+  rerank?: { provider: string; provider_label: string; base_url: string; model: string } | null;
+  /** V5.1 P1：四槽池现状（effective 走 get_current_user，访客也能拿到条数） */
+  pools?: Partial<Record<"text" | "vision" | "embedding" | "rerank", LLMPoolStats>>;
 }
 
 /** /api/llm/test-default/{slot} 响应 */
@@ -275,6 +298,10 @@ export interface CategoryNode {
   name: string;
   parent_id: number | null;
   task_count: number;
+  /** V5.13：所属被测系统 id（TestTarget.id 为字符串；null/缺省 = 无站点归属的普通分类） */
+  target_id?: string | null;
+  /** V5.13：页面 2 级自动派生标记（后端按任务自动生成的一级分类） */
+  is_auto?: boolean;
 }
 
 /* ===== M0 平台自身质量量化（质量看板，与 app/api/quality.py 对齐） ===== */
@@ -531,5 +558,87 @@ export interface TaskPagesResp {
   video_available?: boolean;
 }
 
+export interface KbBaseItem {
+  id: string;
+  name: string;
+  doc_count?: number;
+  /** true = 用户个人记忆库（对话记忆沉淀，前端默认勾选且不可取消） */
+  is_personal?: boolean;
+  /** 库属主用户 id：admin 视角能看到所有人的记忆库，前端据此区分「我的」与「他人的」 */
+  user_id?: number;
+  /** V7.4.1：'global' = 所有人可见的共享库（前端首次进入时默认勾选，让演示态也有引用来源） */
+  visibility?: string;
+}
 
+/** V6.0 会话记忆整理状态（GET /api/conversations/{id}/memory/state） */
+export interface MemoryState {
+  status: "idle" | "running" | "done" | "failed";
+  mem_at?: string | null;
+  doc_id?: string | null;
+  error?: string | null;
+  msg_count?: number;
+  attachments?: { total: number; done: number };
+}
+
+/* ===== V7.0-V7.1 记忆条目（与 app/api/memory.py:_item_out / memory_stats 出参对齐） ===== */
+
+/** 一条结构化记忆条目（kind/status 为字符串枚举，与 app/models/memory.py.MemoryItem 同口径） */
+export interface MemoryItem {
+  id: string;
+  user_id: number;
+  /** fact 事实 / preference 偏好 / rule 规则 / todo 待办 / profile 画像 */
+  kind: string;
+  /** 主题短语（语义槽位名） */
+  subject: string;
+  content: string;
+  /** 原文片段（来源消息的 evidence 摘录） */
+  evidence: string | null;
+  /** conversation 对话抽取 / user 手动写入 / file 文档提取 */
+  source: string;
+  conversation_id: string | null;
+  message_id: number | null;
+  /** 置信度 [0,1] */
+  confidence: number;
+  /** 重要性 [0,1] */
+  importance: number;
+  /** active / superseded / conflict / expired / deleted */
+  status: string;
+  root_id: string | null;
+  prev_id: string | null;
+  superseded_by: string | null;
+  conflict_with: string | null;
+  version: number;
+  expires_at: string | null;
+  half_life_days: number | null;
+  hit_count: number;
+  last_hit_at: string | null;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+/** GET /api/memory/items/{id} 详情：条目 + 版本链 + 冲突对照 */
+export interface MemoryItemDetail {
+  item: MemoryItem;
+  /** prev 链回溯到链头（旧版本在前） */
+  prev_chain: MemoryItem[];
+  /** next 链走到最新 active（新版本在前） */
+  next_chain: MemoryItem[];
+  /** 本条挂起的冲突对象（conflict_with 指向的条目） */
+  conflict_with_item: MemoryItem | null;
+  /** 指向本条的冲突条目列表 */
+  conflicting_items: MemoryItem[];
+}
+
+/** GET /api/memory/stats 健康度聚合数（仅本人） */
+export interface MemoryStats {
+  total: number;
+  by_status: Record<string, number>;
+  by_kind_active: Record<string, number>;
+  active: number;
+  conflict: number;
+  superseded: number;
+  expired: number;
+  avg_confidence_active: number;
+  chains_active: number;
+}
 

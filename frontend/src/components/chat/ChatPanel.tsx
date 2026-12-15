@@ -8,33 +8,63 @@
  * V4：图标改用 lucide-react（纸飞机/灯泡/附件/停止）。
  * V2.10：输入框为唯一入口 —— 挂载「迭代引用 chip」时本次发送走 iterate（基于旧任务合并用例），
  *        无 chip 时为新建任务；chip 由详情页「继续优化」或会话内任务卡挂载。
+ * V6.0：新增「存入记忆库」手动按钮（Brain，整理中转圈）；个人记忆库强制勾选（🧠 徽章 + 不可取消）；
+ *       附件格式改由 /knowledge/supported-formats 动态下发（失败回落硬编码兜底值）。
  */
-import { useEffect, useMemo, useRef, useState } from "react";
-import { Bot, Paperclip, Lightbulb, Send, Square, Globe, Library, BookCheck, PenLine } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Bot, Brain, Menu, Paperclip, Lightbulb, Send, Square, Globe, Library, BookCheck, PenLine, ArrowRight, PanelLeftOpen, MessageSquare } from "lucide-react";
 import { useChatStore } from "../../store/chatStore";
 import { useTaskStore } from "../../store/taskStore";
 import { api, API, toast } from "../../api/client";
-import type { ChatDraft } from "../../types";
+import type { ChatDraft, KbBaseItem } from "../../types";
+import { useAuth } from "../../hooks/useAuth";
 import MessageView from "./MessageView";
 import PromptEditorModal from "./PromptEditorModal";
-import { statusBadge } from "../chat/TaskStepsCard";
+import { statusBadge } from "./TaskStepsCard";
 import { groupByChain } from "../../utils/taskChain";
-
-/** V5.8 知识库选择器条目（/api/knowledge/bases 返回的精简字段） */
-interface KbItem {
-  id: string;
-  name: string;
-  doc_count?: number;
-}
+import { resolveConversationTitle } from "../../utils/conversationTitle";
 
 function fmtSize(b: number): string {
   return b < 1024 ? b + " B" : b < 1048576 ? (b / 1024).toFixed(1) + " KB" : (b / 1048576).toFixed(2) + " MB";
 }
 
-/** 允许上传的文档格式（与后端 doc_extract.SUPPORTED_EXTS 保持一致）；
+/** 允许上传的文档格式兜底值（/knowledge/supported-formats 拉取失败时回落，与后端 doc_extract 对齐）；
  *  不设 input accept 属性：macOS Chrome 对 .md 等动态 UTI 扩展名会整体置灰（间歇性），格式交给 ACCEPT_RE 校验 */
-const ACCEPT_HINT = "docx / pdf / md / txt";
-const ACCEPT_RE = /\.(docx|pdf|md|markdown|txt)$/i;
+const ACCEPT_HINT_FALLBACK = "docx / pdf / md / txt";
+const ACCEPT_RE_FALLBACK = /\.(docx|pdf|md|markdown|txt)$/i;
+
+/** 动态格式解析结果：提示文案 + 校验正则（exts + images 合并） */
+interface AcceptFormats { hint: string; re: RegExp }
+
+/** V6.0 模块级单例 Promise：附件格式以后端 /knowledge/supported-formats 为唯一真源，
+ *  整个页面生命周期只拉一次；接口失败/超时回落上面的硬编码兜底值 */
+let acceptPromise: Promise<AcceptFormats> | null = null;
+function loadAcceptFormats(): Promise<AcceptFormats> {
+  if (!acceptPromise) {
+    acceptPromise = (async (): Promise<AcceptFormats> => {
+      try {
+        const r = await api(API + "/knowledge/supported-formats");
+        if (!r.ok) throw new Error("HTTP " + r.status);
+        const d = (await r.json()) as { exts?: string[]; images?: string[]; hint?: string };
+        const exts = Array.isArray(d?.exts) ? d.exts.filter((s) => typeof s === "string" && s.trim()) : [];
+        const imgs = Array.isArray(d?.images) ? d.images.filter((s) => typeof s === "string" && s.trim()) : [];
+        const all = [...exts, ...imgs];
+        if (!all.length) throw new Error("empty formats");
+        // 扩展名转正则安全转义（如 c++ 等奇异扩展），合并生成 /\.（docx|pdf|png…）$/i
+        const esc = all.map((e) => e.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
+        return {
+          hint: typeof d?.hint === "string" && d.hint.trim() ? d.hint : all.join(" / "),
+          re: new RegExp(`\\.(${esc})$`, "i"),
+        };
+      } catch {
+        // 接口失败回落现值；不缓存失败结果，下次挂载可重试
+        acceptPromise = null;
+        return { hint: ACCEPT_HINT_FALLBACK, re: ACCEPT_RE_FALLBACK };
+      }
+    })();
+  }
+  return acceptPromise;
+}
 
 /** 空态示例 chips 的示例需求（点选直接填入输入框） */
 const SAMPLE_ECOM =
@@ -57,14 +87,41 @@ const ROLE_OPTIONS: { id: string; label: string; title: string }[] = [
 export default function ChatPanel({
   showCitations = false,
   onCiteClick,
+  histCollapsed = false,
+  onExpandHistory,
 }: {
   /** V5.8：AI 会话勾选知识库后渲染引用溯源 chips（不选库不检索、无 citations） */
   showCitations?: boolean;
-  /** 引用 chip 点击回调（跳知识库页定位原文） */
-  onCiteClick?: (knowledgeId: string) => void;
+  /** 引用 chip 点击回调（V7.4.2：跳知识库对应文档并定位到命中分块） */
+  onCiteClick?: (knowledgeId: string, chunkId?: string) => void;
+  /** V5.14：历史会话栏是否处于收起态（收起后聊天卡左上角显示恢复按钮） */
+  histCollapsed?: boolean;
+  onExpandHistory?: () => void;
 }) {
   const messages = useChatStore((s) => s.messages);
   const conversationId = useChatStore((s) => s.conversationId);
+  const conversations = useChatStore((s) => s.conversations);
+  /** V5.15：右侧顶栏显示当前会话完整标题（历史会话栏收起后仍能看清是哪个会话） */
+  const currentConv = useMemo(
+    () => (conversationId ? conversations.find((c) => c.id === conversationId) : undefined),
+    [conversations, conversationId],
+  );
+  const chatTitle = useMemo(() => {
+    if (currentConv) return resolveConversationTitle(currentConv, messages);
+    if (messages.length) return resolveConversationTitle({ title: "" }, messages);
+    if (conversationId) return resolveConversationTitle({ id: conversationId, title: "" }, messages);
+    return "新对话";
+  }, [currentConv, conversationId, messages]);
+  const chatMeta = useMemo(() => {
+    const parts: string[] = [];
+    const msgCount = currentConv?.message_count ?? messages.length;
+    if (msgCount > 0) parts.push(`${msgCount} 条消息`);
+    if (currentConv?.task_count) parts.push(`${currentConv.task_count} 个任务`);
+    return parts;
+  }, [currentConv, messages.length]);
+  // V6.0 访客判定：role 由 AuthContext 响应式下发（登录/访客切换即时生效）
+  const { role, me } = useAuth();
+  const isGuest = role === "guest";
   // W3 M8 首页驾驶舱摘要：复用 taskStore 任务列表（App 层统一 5s 轮询），客户端聚合最近 2 条
   const tasks = useTaskStore((s) => s.tasks);
   /** 最近用例：任务按迭代链聚合（一行 = 一条用例集，展示最新版），取最近 2 条 */
@@ -93,8 +150,14 @@ export default function ChatPanel({
   const kbIds = useChatStore((s) => s.kbIds);
   const toggleKb = useChatStore((s) => s.toggleKb);
   const clearKbs = useChatStore((s) => s.clearKbs);
+  // V6.0 手动「存入记忆库」
+  const memoryBusy = useChatStore((s) => s.memoryBusy);
+  const digestMemory = useChatStore((s) => s.digestMemory);
+  const ensureDefaultKbs = useChatStore((s) => s.ensureDefaultKbs);
   const [kbOpen, setKbOpen] = useState(false);
-  const [kbList, setKbList] = useState<KbItem[]>([]);
+  const [kbList, setKbList] = useState<KbBaseItem[]>([]);
+  /** 附件格式（动态下发 + 兜底）：挂载后异步解析为后端真源 */
+  const [accept, setAccept] = useState<AcceptFormats>({ hint: ACCEPT_HINT_FALLBACK, re: ACCEPT_RE_FALLBACK });
   /** kb 弹层容器：点击外部 / Escape 关闭 */
   const kbPickerRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -165,13 +228,45 @@ export default function ChatPanel({
   }, [inputFocusSeq]);
 
   // V5.8：知识库选择 popover 打开时拉取可见库列表（后端按权限过滤）
-  useEffect(() => {
-    if (!kbOpen) return;
+  const loadKbList = useCallback(() => {
     void api(API + "/knowledge/bases")
       .then((r) => (r.ok ? r.json() : { items: [] }))
       .then((d) => setKbList(Array.isArray(d?.items) ? d.items : []))
       .catch(() => setKbList([]));
-  }, [kbOpen]);
+  }, []);
+  useEffect(() => {
+    if (!kbOpen) return;
+    loadKbList();
+  }, [kbOpen, loadKbList]);
+
+  // V6.0/V7.4.1：挂载即幂等并入默认勾选（个人记忆库 + 全部共享业务库，徽章计数同步）
+  // me.id/me.username 入依赖：换账号（username 变）store 按用户从头重铺；
+  // 登录/演示免密进入时 id 先是占位 -1，refreshMe 拿到真实 id 后重跑一次，
+  // 把「我的」个人库补进 kbIds（ensureDefaultKbs 幂等，重复调用安全）
+  useEffect(() => {
+    void ensureDefaultKbs();
+  }, [ensureDefaultKbs, me?.id, me?.username]);
+
+  // V6.0：记忆整理完成等场景触发的库列表刷新（chatStore dispatch "kb-refresh"）
+  useEffect(() => {
+    const onRefresh = () => {
+      void ensureDefaultKbs();
+      loadKbList();
+    };
+    window.addEventListener("kb-refresh", onRefresh);
+    return () => window.removeEventListener("kb-refresh", onRefresh);
+  }, [ensureDefaultKbs, loadKbList]);
+
+  // V6.0：附件格式动态化（模块级单例 Promise，只拉一次；失败回落兜底值）
+  useEffect(() => {
+    let alive = true;
+    void loadAcceptFormats().then((f) => {
+      if (alive) setAccept(f);
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   function onScroll(): void {
     const el = streamRef.current;
@@ -205,15 +300,20 @@ export default function ChatPanel({
     stickBottom.current = true;
   }
 
-  /** 选择附件：前端先按白名单拦一道，与后端 doc_extract 支持的格式保持一致 */
+  /** 选择附件：前端先按白名单拦一道（格式以后端 supported-formats 下发为准） */
   function onPickFile(f: File | null): void {
-    if (f && !ACCEPT_RE.test(f.name)) {
-      toast(`暂不支持该格式，请上传 ${ACCEPT_HINT}`);
+    if (f && !accept.re.test(f.name)) {
+      toast(`暂不支持该格式，请上传 ${accept.hint}`);
       if (fileRef.current) fileRef.current.value = "";
       setFile(null);
       return;
     }
     setFile(f);
+  }
+
+  /** V6.0 手动「存入记忆库」入口：按钮已做态控制，这里只透传当前会话 id */
+  function onDigestMemory(): void {
+    if (conversationId) void digestMemory(conversationId);
   }
 
   /** 切换「总是深度思考」：写本地记忆，下一次发送即生效 */
@@ -237,22 +337,44 @@ export default function ChatPanel({
 
   return (
     <div className="chat-panel">
+      {/* V5.15：当前会话顶栏 —— 完整标题不省略，会话列表收起后仍可辨认当前会话 */}
+      <header className="chat-head">
+        {histCollapsed && onExpandHistory && (
+          <button
+            className="hist-reopen"
+            type="button"
+            title="展开历史会话"
+            onClick={onExpandHistory}
+          >
+            <PanelLeftOpen size={15} />
+            历史会话
+          </button>
+        )}
+        <span className="chat-head-ico"><MessageSquare size={15} /></span>
+        <div className="chat-head-text">
+          <div className="chat-head-title" title={chatTitle}>{chatTitle}</div>
+          {chatMeta.length > 0 && (
+            <div className="chat-head-meta">{chatMeta.join(" · ")}</div>
+          )}
+        </div>
+      </header>
       <div className="chat-stream" ref={streamRef} onScroll={onScroll}>
         {messages.length === 0 ? (
           <div className="welcome">
             {/* W3 M8 首页驾驶舱：一句话主线 + 副文案 + 示例 chips + 最近用例/最近测试运行摘要卡。
-                单输入框 = 下方现有聊天输入（功能与附加按钮全保留），不再摆 4 张功能卡分流。 */}
-            <h2>
-              <Bot size={24} style={{ verticalAlign: "-4px", marginRight: 6 }} />
-              输入需求，生成用例，一键全链路测试
-            </h2>
+                V5.14：品牌小徽标点题 + 28px 标题 + 720px 同轴内容区 */}
+            <div className="w-eyebrow">
+              <span className="we-ico"><Bot size={14} /></span>
+              TestPilot · 测试智能体
+            </div>
+            <h2>输入需求，生成用例，一键全链路测试</h2>
             <p className="welcome-sub">
               把需求告诉试飞员（TestPilot）：自动拆解测试点、生成用例并沉淀到用例库；
               也可以输入网址发起全链路测试，质量报告随时可查。
             </p>
 
             <div className="sample-chips">
-              <span className="sc-label">试试这些示例：</span>
+              <span className="sc-label">试试这些示例</span>
               <button className="sample-chip" type="button" onClick={() => setText(SAMPLE_ECOM)}>电商订单流程</button>
               <button className="sample-chip" type="button" onClick={() => setText(SAMPLE_LOGIN)}>用户登录注册</button>
               <button className="sample-chip" type="button" onClick={() => setText(SAMPLE_DBERP)}>DBERP 采购入库</button>
@@ -262,14 +384,14 @@ export default function ChatPanel({
             <div className="home-cards">
               <div className="home-card" data-testid="home-recent-cases">
                 <div className="hc-title">
-                  <Library size={14} />
+                  <span className="hc-ico cases"><Library size={14} /></span>
                   最近用例
                   <button
                     type="button"
                     className="hc-more"
                     onClick={() => window.dispatchEvent(new CustomEvent("nav-to", { detail: "cases" }))}
                   >
-                    查看全部
+                    查看全部<ArrowRight size={12} />
                   </button>
                 </div>
                 {recentCases.length === 0 ? (
@@ -288,14 +410,14 @@ export default function ChatPanel({
               </div>
               <div className="home-card" data-testid="home-recent-runs">
                 <div className="hc-title">
-                  <BookCheck size={14} />
+                  <span className="hc-ico runs"><BookCheck size={14} /></span>
                   最近测试运行
                   <button
                     type="button"
                     className="hc-more"
                     onClick={() => window.dispatchEvent(new CustomEvent("nav-to", { detail: "e2e" }))}
                   >
-                    测试中心
+                    测试中心<ArrowRight size={12} />
                   </button>
                 </div>
                 {recentRuns.length === 0 ? (
@@ -356,7 +478,42 @@ export default function ChatPanel({
           </div>
         )}
         <div className="chat-input-row">
+          <div className="input-body">
+            <textarea
+              ref={inputRef}
+              value={text}
+              placeholder={
+                streaming
+                  ? "生成中…"
+                  : iterTaskId
+                    ? `和试飞员沟通《${iterTaskName}》要补充什么…（确认后点「⚡ 生成用例」）`
+                    : "把你的测试需求告诉试飞员…"
+              }
+              disabled={streaming}
+              onChange={(e) => {
+                setText(e.target.value);
+                autoGrow(e.target);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.shiftKey) {
+                  e.preventDefault();
+                  doSend();
+                }
+              }}
+            />
+          </div>
           <div className="input-toolbar">
+            <div className="bar-left">
+            {/* 移动端 ☰：打开会话列表抽屉（桌面端由 CSS display:none 隐藏）。
+                抽屉开合状态挂在 .app-main 的 conv-open 类上，与 base.css 移动端规则联动。 */}
+            <button
+              className="gh-menu"
+              type="button"
+              aria-label="打开会话列表"
+              onClick={() => document.querySelector(".app-main")?.classList.toggle("conv-open")}
+            >
+              <Menu size={16} />
+            </button>
             <input
               ref={fileRef}
               type="file"
@@ -370,8 +527,8 @@ export default function ChatPanel({
                 type="button"
                 title={
                   kbIds.length
-                    ? `已选 ${kbIds.length} 个知识库参与检索（点击调整）`
-                    : "选择知识库参与检索（不选则不检索）"
+                    ? `已选 ${kbIds.length} 个知识库参与检索（含个人记忆库，点击调整）`
+                    : "选择知识库参与检索（个人库始终参与；附加库不选则不额外检索）"
                 }
                 aria-expanded={kbOpen}
                 onClick={() => setKbOpen((v) => !v)}
@@ -384,25 +541,39 @@ export default function ChatPanel({
                   <div className="kb-pop-head">
                     <span>检索知识库</span>
                     {kbIds.length > 0 && (
-                      <button type="button" className="kb-pop-clear" onClick={clearKbs}>清空</button>
+                      <button type="button" className="kb-pop-clear" title="清空附加库（个人记忆库保留）" onClick={clearKbs}>清空</button>
                     )}
                   </div>
-                  <p className="kb-pop-hint">勾选后 AI 回答将参考所选库内容；不选 = 不检索</p>
+                  <p className="kb-pop-hint">个人库始终参与检索；附加库不选则不额外检索</p>
                   <div className="kb-pop-list">
                     {kbList.length === 0 && (
                       <div className="kb-pop-empty">暂无可选知识库（可在「知识库」页创建）</div>
                     )}
                     {kbList.map((k) => {
-                      const on = kbIds.includes(k.id);
+                      // 「我的个人记忆库」才强制勾选不可取消：admin 视角列表含所有人的
+                      // 记忆库，必须按属主区分，否则他人的库也会被勾死且清不掉；
+                      // 非 admin 后端只下发 global + 自己的库，is_personal 即本人库。
+                      const personal =
+                        !!k.is_personal && (role !== "admin" || k.user_id === me?.id);
+                      // 个人库强制勾选：kbIds 是否包含不影响 on 值（渲染恒亮）
+                      const on = personal || kbIds.includes(k.id);
                       return (
                         <button
                           key={k.id}
                           type="button"
                           className={`kb-pop-row ${on ? "on" : ""}`}
-                          onClick={() => toggleKb(k.id)}
+                          title={personal ? "个人记忆库：默认始终参与检索，不可取消" : undefined}
+                          aria-disabled={personal}
+                          style={personal ? { cursor: "default", opacity: 0.85 } : undefined}
+                          onClick={() => toggleKb(k.id)} // 个人库时 toggleKb 为 no-op（chatStore 拦截）
                         >
                           <span className={`kb-check ${on ? "on" : ""}`} aria-hidden="true">{on ? "✓" : ""}</span>
-                          <span className="kb-pop-name">{k.name}</span>
+                          <span className="kb-pop-name">
+                            {k.name}
+                            {personal && (
+                              <span aria-hidden="true" style={{ marginLeft: 4 }} title="个人记忆库">🧠</span>
+                            )}
+                          </span>
                           <span className="kb-pop-count">{k.doc_count ?? 0} 篇</span>
                         </button>
                       );
@@ -422,12 +593,33 @@ export default function ChatPanel({
             <button
               className="icon-btn"
               type="button"
-              title={`附加文档（${ACCEPT_HINT}），AI 会读取文档内容`}
+              title={`附加文档（${accept.hint}），AI 会读取文档内容`}
               disabled={streaming}
               onClick={() => fileRef.current?.click()}
             >
               <Paperclip size={20} />
             </button>
+            {/* V6.0 手动「存入记忆库」：本会话对话记录+附件 → 个人知识库（后端异步整理，按钮全程置灰+转圈） */}
+            <button
+              className="icon-btn"
+              type="button"
+              aria-label="存入记忆库"
+              title={
+                isGuest
+                  ? "注册后即可使用记忆库"
+                  : "把本会话的对话记录与附件存入个人知识库"
+              }
+              disabled={streaming || !conversationId || isGuest || memoryBusy || messages.length === 0}
+              onClick={onDigestMemory}
+            >
+              <Brain
+                size={20}
+                // 复用 base.css 既有 @keyframes spin（不动白名单外样式文件）
+                style={memoryBusy ? { animation: "spin 1s linear infinite" } : undefined}
+              />
+            </button>
+            </div>
+            <div className="bar-right">
             <button
               className={`think-toggle ${alwaysThink ? "active" : ""}`}
               type="button"
@@ -469,30 +661,7 @@ export default function ChatPanel({
             >
               <PenLine size={14} />
             </button>
-          </div>
-          <div className="input-body">
-            <textarea
-              ref={inputRef}
-              value={text}
-              placeholder={
-                streaming
-                  ? "生成中…"
-                  : iterTaskId
-                    ? `和试飞员沟通《${iterTaskName}》要补充什么…（确认后点「⚡ 生成用例」）`
-                    : "把你的测试需求告诉试飞员…"
-              }
-              disabled={streaming}
-              onChange={(e) => {
-                setText(e.target.value);
-                autoGrow(e.target);
-              }}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.shiftKey) {
-                  e.preventDefault();
-                  doSend();
-                }
-              }}
-            />
+            </div>
             {streaming ? (
               <button className="send-btn streaming" type="button" onClick={stop} title="停止生成">
                 <Square size={16} fill="currentColor" />

@@ -38,3 +38,8 @@ playwright>=1.45
 
 # ===== M2 执行引擎 =====
 pytest-playwright>=0.5
+pytest-timeout>=2.3
+
+# ===== 图片附件 / 旧 sqlite 兼容（同步自 ai-testgen）=====
+pillow>=10
+pysqlite3-binary; sys_platform == "linux"

@@ -88,6 +88,37 @@ function buildMapData(task: Task, cases: CaseItem[]): MindElixirData {
   };
 }
 
+/** V5.14 思维导图主题：与「雾白同色系」对齐（靛蓝主色 + 冷灰蓝分支，替换默认粉色系） */
+const MIND_THEME = {
+  name: "itf-fog",
+  type: "light" as const,
+  palette: ["#4B45D6", "#0E9F6E", "#2D5CC9", "#635BFF", "#B45309", "#6D5EF2", "#0E7490", "#3B82C4"],
+  cssVar: {
+    "--node-gap-x": "26px",
+    "--node-gap-y": "10px",
+    "--main-gap-x": "56px",
+    "--main-gap-y": "24px",
+    "--root-radius": "12px",
+    "--main-radius": "10px",
+    "--root-color": "#ffffff",
+    "--root-bgcolor": "#4B45D6",
+    "--root-border-color": "rgba(255, 255, 255, .18)",
+    "--main-border": "1px solid #DFE3EE",
+    "--main-color": "#4B45D6",
+    "--main-bgcolor": "#ffffff",
+    "--main-bgcolor-transparent": "rgba(255, 255, 255, .86)",
+    "--topic-padding": "6px 12px",
+    "--color": "#5F6779",
+    "--bgcolor": "transparent",
+    "--selected": "#635BFF",
+    "--accent-color": "#4B45D6",
+    "--panel-color": "#363D4E",
+    "--panel-bgcolor": "#ffffff",
+    "--panel-border-color": "#DFE3EE",
+    "--map-padding": "60px 70px",
+  },
+};
+
 /** 根节点贴左时的左内边距（px）。想更贴边可调小（如 24）。 */
 const MAP_ALIGN_LEFT_PX = 40;
 
@@ -146,6 +177,7 @@ export default function MindMapTab({ task }: Props) {
       keypress: false,
       overflowHidden: false, // 关键：false 才启用原生拖拽平移画布（panHelper 注入）
       handleWheel: true, // 滚轮直接缩放（无需 Ctrl）
+      theme: MIND_THEME,
     });
     mindRef.current = mind;
 

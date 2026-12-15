@@ -1,0 +1,358 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>AI 会话首页 · 视觉重设计提案（2026-12-15）</title>
+<style>
+  :root{
+    --ink:#101828; --ink2:#344054; --ink3:#667085; --ink4:#98a2b3;
+    --line:#e4e7ee; --bg:#f5f6fa; --card:#fff;
+    --brand:#5b4be0; --brand-50:#f2f0ff; --brand-100:#e5e2ff;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","HarmonyOS Sans SC","Microsoft YaHei",sans-serif;font-size:14px;line-height:1.7;-webkit-font-smoothing:antialiased}
+  .page{max-width:1180px;margin:0 auto;padding:36px 28px 80px}
+  header.hero{background:#fff;border:1px solid var(--line);border-radius:18px;padding:30px 32px;margin-bottom:18px}
+  .kicker{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:600;color:var(--brand);background:var(--brand-50);border-radius:999px;padding:4px 11px;letter-spacing:.02em}
+  h1{font-size:28px;line-height:1.3;margin:14px 0 8px;letter-spacing:-.015em}
+  .lead{font-size:14.5px;color:var(--ink3);margin:0;max-width:860px}
+  .meta{display:flex;flex-wrap:wrap;gap:8px;margin-top:18px}
+  .tag{font-size:12px;color:var(--ink3);background:#f4f5f9;border-radius:8px;padding:4px 10px}
+  .tag b{color:var(--ink2);font-weight:600}
+  .verdict{display:grid;grid-template-columns:1.2fr 1fr;gap:12px;margin-top:20px}
+  .vcard{border:1px solid var(--line);border-radius:12px;padding:14px 16px;background:#fbfbfe}
+  .vcard b{display:block;font-size:13px;color:var(--ink);margin-bottom:3px}
+  .vcard span{font-size:13px;color:var(--ink3)}
+  .vcard.rec{border-color:#cfc9ff;background:linear-gradient(135deg,#f4f2ff,#f8f9ff)}
+  .vcard.rec b{color:var(--brand)}
+  section{background:#fff;border:1px solid var(--line);border-radius:16px;padding:24px 28px;margin-bottom:16px}
+  h2{font-size:19px;line-height:1.35;margin:0 0 4px;letter-spacing:-.01em}
+  h2 small{font-size:12.5px;font-weight:500;color:var(--ink4);margin-left:8px;letter-spacing:0}
+  h3{font-size:14.5px;margin:20px 0 8px;color:var(--ink)}
+  p{margin:8px 0;color:var(--ink2)}
+  .muted{color:var(--ink3)}
+  ul{margin:8px 0;padding-left:20px;color:var(--ink2)}
+  li{margin:4px 0}
+  code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;background:#f2f4f8;border-radius:5px;padding:1px 5px;color:#3f4757}
+  .shot{border:1px solid var(--line);border-radius:12px;overflow:hidden;background:#fff;display:block;margin:12px 0 6px}
+  .shot img{display:block;width:100%;height:auto}
+  .cap{font-size:12px;color:var(--ink4);margin:0 0 8px}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+  .grid3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+  .dir{border:1px solid var(--line);border-radius:14px;overflow:hidden;background:#fff}
+  .dir .dh{padding:14px 16px 10px;border-bottom:1px solid #f0f1f6}
+  .dir .dh .dname{font-size:15px;font-weight:700;display:flex;align-items:center;gap:8px}
+  .dir .dh .badge{font-size:11px;font-weight:600;padding:2px 8px;border-radius:999px;background:#f1efff;color:var(--brand)}
+  .dir .dh p{margin:4px 0 0;font-size:12.5px;color:var(--ink3)}
+  .dir .db{padding:12px 16px 14px}
+  .dir .db ul{padding-left:18px;font-size:13px}
+  .dir .shot{margin:0;border-radius:0;border-left:0;border-right:0;border-bottom:1px solid var(--line)}
+  table{width:100%;border-collapse:collapse;font-size:13px;margin:10px 0}
+  th,td{text-align:left;padding:8px 10px;border-bottom:1px solid #eff1f6;vertical-align:top}
+  th{font-size:12px;font-weight:600;color:var(--ink3);background:#fafbfd}
+  td code{white-space:nowrap}
+  .swatches{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-top:12px}
+  .sw{border:1px solid var(--line);border-radius:10px;overflow:hidden;font-size:11.5px}
+  .sw .chip{height:46px}
+  .sw .lab{padding:6px 8px;background:#fff}
+  .sw .lab b{display:block;font-size:12px;font-weight:600}
+  .sw .lab span{color:var(--ink4);font-family:ui-monospace,Menlo,monospace;font-size:11px}
+  .type-row{display:flex;align-items:baseline;gap:14px;padding:8px 0;border-bottom:1px dashed #eceef4}
+  .type-row:last-child{border-bottom:0}
+  .type-row .t-lab{width:150px;flex:none;font-size:12px;color:var(--ink4);font-family:ui-monospace,Menlo,monospace}
+  .spec-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:12px}
+  .spec{border:1px solid var(--line);border-radius:12px;padding:14px 16px;background:#fbfbfe}
+  .spec h4{margin:0 0 6px;font-size:13.5px}
+  .spec ul{margin:0;padding-left:18px;font-size:12.5px}
+  .pill-state{display:inline-flex;align-items:center;gap:6px;font-size:11.5px;padding:3px 9px;border-radius:999px;background:#f2f4f8;color:var(--ink3);margin:2px 4px 2px 0}
+  .callout{border-left:3px solid var(--brand);background:#f7f6ff;border-radius:0 10px 10px 0;padding:12px 16px;margin:14px 0;font-size:13px;color:#3b335c}
+  .callout b{color:var(--brand)}
+  .checklist{columns:2;column-gap:28px;font-size:13px}
+  .checklist li{break-inside:avoid;margin:5px 0}
+  footer{font-size:12px;color:var(--ink4);text-align:center;margin-top:24px}
+  @media (max-width:820px){
+    .page{padding:20px 14px 60px}
+    header.hero,section{padding:20px 16px}
+    .verdict,.grid2,.grid3,.spec-grid{grid-template-columns:1fr}
+    .swatches{grid-template-columns:repeat(2,minmax(0,1fr))}
+    .checklist{columns:1}
+  }
+</style>
+</head>
+<body>
+<div class="page">
+
+  <header class="hero">
+    <span class="kicker">AI 会话首页 · 视觉重设计提案</span>
+    <h1>先统一设计语言，再重排信息层级</h1>
+    <p class="lead">当前页面「难看」的根因不是某一个组件丑，而是 <b>两代设计语言混用（浅色马卡龙侧栏 + 旧版蓝灰主区）、灰阶/字号/控件尺寸不成体系、会话行与输入区信息挤在一起</b>。下面给出走查、两套可落地的重设计方向（含桌面/移动端可视化原型）与推荐方案；本轮只出方案，不改代码。</p>
+    <div class="meta">
+      <span class="tag"><b>范围</b> AI 会话首页（rail + 历史会话 + 空态欢迎 + 输入区）</span>
+      <span class="tag"><b>依据</b> 2026-12-15 截图 + base.css / App.tsx / ChatPanel.tsx / ConversationPicker.tsx</span>
+      <span class="tag"><b>约束</b> 保留全部现有功能与断点，避开 T-9 会话抽屉改动</span>
+    </div>
+    <div class="verdict">
+      <div class="vcard rec">
+        <b>推荐：方向 A ·「克制简洁」</b>
+        <span>保留现有浅色侧栏与卡片式三栏骨架，只做一套 token + 组件重排；改动最小、与知识库/用例库一致、最容易落地并回归通过。可吸收方向 B 的品牌细节（Logo 渐变、激活态点缀）。</span>
+      </div>
+      <div class="vcard">
+        <b>备选：方向 B ·「品牌感更强」</b>
+        <span>深靛蓝侧栏 + 渐变主色 + 品牌徽标 Hero，辨识度更强，但侧栏是全站共用壳层，会连带改变所有一级页面，且需要更严格地控制色彩数量。</span>
+      </div>
+    </div>
+  </header>
+
+  <section>
+    <h2>一、现状走查 <small>11 个具体问题，均能对应到代码</small></h2>
+    <a class="shot" href="current-annotated.png" target="_blank"><img src="current-annotated.png" alt="现状走查标注图"/></a>
+    <p class="cap">点击图片查看大图；完整图例在 <code>current-annotated.png</code> / <code>annotated-current.html</code>。</p>
+    <table>
+      <thead><tr><th style="width:150px">维度</th><th>问题</th><th style="width:260px">代码位置</th></tr></thead>
+      <tbody>
+        <tr><td><b>设计语言</b></td><td>侧栏走 V4.5 浅色马卡龙（10 种图标色块 + 紫蓝渐变胶囊），主区还是旧版 <code>#165dff</code> 蓝灰体系，会话选中态又用 <code>#e8f3ff</code> 蓝底；全页没有统一主色，灰阶/描边/背景各有 3–5 套值。</td><td><code>base.css:1843-1869</code><br/><code>2106-2150</code><br/><code>191-233</code></td></tr>
+        <tr><td><b>壳层细节</b></td><td>折叠按钮 <code>«</code> 骑在侧栏与卡片的缝上悬浮（<code>right:-11px; top:26px</code>），视觉像多余气泡。</td><td><code>base.css:1970</code></td></tr>
+        <tr><td><b>会话列表</b></td><td>行右侧固定预留 64px 给 hover 操作，<code>.h-meta</code> 用 <code>flex-wrap</code>，导致「· 1 个任务」「· 2026-10-01 00:42」被拆行且以孤立间隔点开头，行高参差；行内边距只有 8px；未见选中态设计；「已归档」折叠行是内联样式拼的，无图标容器与 hover/focus 态。</td><td><code>base.css:141-171</code><br/><code>ConversationPicker.tsx:244-331</code><br/><code>415-434</code></td></tr>
+        <tr><td><b>空态 Hero</b></td><td>Bot 图标靠 <code>verticalAlign:-4px</code> 混排在 H2 里；23px 单一字号，副文案 13.5px 过淡；内容簇仅 560px 宽，周围大片留白；标题 / 摘要卡 / 底部输入岛三个焦点互不衔接。</td><td><code>ChatPanel.tsx:316-388</code><br/><code>base.css:193-235</code></td></tr>
+        <tr><td><b>摘要卡</b></td><td>12.5px 正文 + 11px 药丸 + 虚线分隔，和全站 12px 圆角、1px 实线边框卡片语言不统一；草稿/版本状态对比度低。</td><td><code>base.css:208-233</code></td></tr>
+        <tr><td><b>输入区</b></td><td>34px 图标按钮 / 34px 深度思考胶囊 / 26px 角色分段 / 26px 提示词按钮混排，形状尺寸主色各行其是且无分组；外层白卡里再套 <code>#f2f3f5</code> 灰底 textarea，<code>padding-bottom:44px</code> 留出死区，阴影偏重；≤768px 工具栏强制 <code>nowrap</code>，小屏会挤爆。</td><td><code>base.css:532-638</code><br/><code>3059</code></td></tr>
+        <tr><td><b>响应式</b></td><td>桌面端「会话卡 + 聊天卡」浮在灰底上，而侧栏贴边白底，左右边缘语言不统一；移动端顶栏 + 底部 rail + 抽屉三套导航并存，底部 rail 内容多且被裁剪。</td><td><code>base.css:2581-2587</code><br/><code>2916-2979</code></td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section>
+    <h2>二、设计目标与原则</h2>
+    <div class="grid3">
+      <div class="spec"><h4>① 一套 Token 收口</h4><ul><li>只保留一套 slate 灰阶 + 一套品牌紫蓝。</li><li>字号收敛到 7 档、间距走 4 的倍数。</li><li>全页只允许品牌色、绿/橙/红状态色出现。</li></ul></div>
+      <div class="spec"><h4>② 层级一眼可读</h4><ul><li>空态 H1 28px ↔ 正文 14px ↔ 元信息 11.5px。</li><li>侧栏导航去掉彩色图标块，用文字权重 + 浅底 + 左侧 3px 强调条表达选中。</li><li>会话行：标题一行、元信息一行，时间右对齐，不再换行。</li></ul></div>
+      <div class="spec"><h4>③ 空态聚焦、输入同轴</h4><ul><li>欢迎区 720px、输入框 760px 同轴居中。</li><li>输入框合并为单层白底卡，工具条左「工具」右「参数 + 发送」。</li><li>保留全部现有开关与入口，只重排位置与样式。</li></ul></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>三、两套方向对比</h2>
+    <div class="grid2">
+      <div class="dir">
+        <div class="dh">
+          <div class="dname">方向 A · 克制简洁 <span class="badge">推荐</span></div>
+          <p>浅色侧栏 + 单色线性图标 + 品牌紫蓝唯一强调色；白色卡片 + 1px 细边；Hero 用「TestPilot」小徽标点题。</p>
+        </div>
+        <a class="shot" href="prototype-a.html" target="_blank"><img src="a-desktop.png" alt="方向A桌面原型"/></a>
+        <div class="db">
+          <ul>
+            <li><b>优点</b>：直击「乱」的根因；与知识库/用例库页视觉一致；DOM 改动小；聊天流/任务卡/长文场景更耐看。</li>
+            <li><b>代价</b>：品牌个性相对克制，靠 Logo 渐变与淡紫激活态点缀。</li>
+            <li><b>适合</b>：希望尽快上线、风险最低、后续还要承载密集任务与消息流的场景。</li>
+          </ul>
+        </div>
+      </div>
+      <div class="dir">
+        <div class="dh">
+          <div class="dname">方向 B · 品牌感更强</div>
+          <p>深靛蓝侧栏 + 渐变激活胶囊 / 新建按钮 + 大号品牌徽标与渐变标题 + 薰衣草色画布。</p>
+        </div>
+        <a class="shot" href="prototype-b.html" target="_blank"><img src="b-desktop.png" alt="方向B桌面原型"/></a>
+        <div class="db">
+          <ul>
+            <li><b>优点</b>：第一眼更有记忆点，Hero 品牌感强，移动端深色底栏气质更年轻。</li>
+            <li><b>代价</b>：侧栏是全站共用壳层，深色改造会影响所有页面；需同时审查知识库/用例库/管理页表格；渐变一多容易再次回到「颜色噪音」。</li>
+            <li><b>适合</b>：希望做一次品牌升级、愿意承担全站壳层回归成本。</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+
+    <h3>移动端原型（390 × 844）</h3>
+    <div class="grid2">
+      <div>
+        <a class="shot" href="prototype-a.html" target="_blank"><img src="a-mobile.png" alt="方向A移动端原型"/></a>
+        <p class="cap">方向 A 移动端：保留现有顶栏 + 底部导航 + 会话抽屉结构；输入区两行排布，小屏不溢出。</p>
+      </div>
+      <div>
+        <a class="shot" href="prototype-b.html" target="_blank"><img src="b-mobile.png" alt="方向B移动端原型"/></a>
+        <p class="cap">方向 B 移动端：深色底栏 + 品牌徽标 Hero；同样保留现有抽屉与顶栏交互契约。</p>
+      </div>
+    </div>
+    <div class="callout"><b>推荐结论：</b>选 <b>方向 A</b>。它的改动集中在 AI 会话页的视觉层，不动 App 壳层结构、不动其它页面，与进行中的 T-9 会话抽屉改动零冲突；如果老板希望更有品牌感，可把方向 B 的「Logo 渐变 + 品牌徽标 Hero」两处小元素移植到 A，而<b>不要</b>把深色侧栏带进全站。</div>
+  </section>
+
+  <section>
+    <h2>四、方向 A 设计规范 <small>可直接落地为 base.css 的 token 与组件规则</small></h2>
+
+    <h3>4.1 色板（代替现有多套灰阶）</h3>
+    <div class="swatches">
+      <div class="sw"><div class="chip" style="background:#f5f6fa"></div><div class="lab"><b>页面画布 bg</b><span>#F5F6FA</span></div></div>
+      <div class="sw"><div class="chip" style="background:#ffffff;border-bottom:1px solid #e7e9f0"></div><div class="lab"><b>面板 surface</b><span>#FFFFFF</span></div></div>
+      <div class="sw"><div class="chip" style="background:#e7e9f0"></div><div class="lab"><b>常规描边 line</b><span>#E7E9F0</span></div></div>
+      <div class="sw"><div class="chip" style="background:#d8dbe6"></div><div class="lab"><b>强描边 line-strong</b><span>#D8DBE6</span></div></div>
+      <div class="sw"><div class="chip" style="background:#101828"></div><div class="lab"><b>主文字 ink-900</b><span>#101828</span></div></div>
+      <div class="sw"><div class="chip" style="background:#344054"></div><div class="lab"><b>正文 ink-700</b><span>#344054</span></div></div>
+      <div class="sw"><div class="chip" style="background:#667085"></div><div class="lab"><b>辅助 ink-500</b><span>#667085</span></div></div>
+      <div class="sw"><div class="chip" style="background:#98a2b3"></div><div class="lab"><b>弱化 ink-400</b><span>#98A2B3</span></div></div>
+      <div class="sw"><div class="chip" style="background:#5b4be0"></div><div class="lab"><b>品牌主色 brand-600</b><span>#5B4BE0</span></div></div>
+      <div class="sw"><div class="chip" style="background:#6d5ef2"></div><div class="lab"><b>品牌亮色 brand-500</b><span>#6D5EF2</span></div></div>
+      <div class="sw"><div class="chip" style="background:#f2f0ff"></div><div class="lab"><b>品牌浅底 brand-50</b><span>#F2F0FF</span></div></div>
+      <div class="sw"><div class="chip" style="background:#e5e2ff"></div><div class="lab"><b>品牌浅描边 brand-100</b><span>#E5E2FF</span></div></div>
+      <div class="sw"><div class="chip" style="background:#e9f9f1"></div><div class="lab"><b>成功底 ok-50 / 字 ok-600</b><span>#E9F9F1 · #0F9D63</span></div></div>
+      <div class="sw"><div class="chip" style="background:#fff4e8"></div><div class="lab"><b>警示底 warn-50 / 字 warn-600</b><span>#FFF4E8 · #B4540A</span></div></div>
+      <div class="sw"><div class="chip" style="background:#fff1f0"></div><div class="lab"><b>危险底 danger-50 / 字</b><span>#FFF1F0 · #D83931</span></div></div>
+      <div class="sw"><div class="chip" style="background:linear-gradient(135deg,#6d5ef2,#4f8df7)"></div><div class="lab"><b>品牌渐变（仅 Logo/徽标）</b><span>#6D5EF2 → #4F8DF7</span></div></div>
+    </div>
+    <p class="muted" style="font-size:12.5px;margin-top:10px">旧值映射：<code>#1f2329→#101828</code>、<code>#4e5969/#646a73→#344054</code>、<code>#8f959e/#86909c/#a2a8b8/#94a3b8→#667085</code>、<code>#c9cdd4→#98a2b3</code>、<code>#e5e6eb/#e2e8f0/#eceef4→#E7E9F0</code>、<code>#f5f7fa/#f8fafc→#F5F6FA</code>、<code>#165dff→#5B4BE0</code>。旧 token 可先只在本页覆盖，确认后再做全站替换。</p>
+
+    <h3>4.2 字号 / 字重 / 行高</h3>
+    <div style="border:1px solid var(--line);border-radius:12px;padding:4px 16px">
+      <div class="type-row"><span class="t-lab">H1 · 28 / 1.32 / 700</span><span style="font-size:28px;font-weight:700;letter-spacing:-.01em">输入需求，生成用例，一键全链路测试</span></div>
+      <div class="type-row"><span class="t-lab">Mobile H1 · 21 / 1.38 / 700</span><span style="font-size:21px;font-weight:700">输入需求，生成用例，一键全链路测试</span></div>
+      <div class="type-row"><span class="t-lab">面板标题 · 13.5 / 600</span><span style="font-size:13.5px;font-weight:600">历史会话 · 最近用例 · 最近测试运行</span></div>
+      <div class="type-row"><span class="t-lab">正文 · 14.5 / 1.6 / 400</span><span style="font-size:14.5px">把你的测试需求告诉试飞员…</span></div>
+      <div class="type-row"><span class="t-lab">列表标题 · 13.5 / 500</span><span style="font-size:13.5px;font-weight:500">系统设置与基础数据配置</span></div>
+      <div class="type-row"><span class="t-lab">元信息 · 11.5 / 400</span><span style="font-size:11.5px;color:#667085">2 条消息 · 1 个任务 · 09-30 10:09</span></div>
+      <div class="type-row"><span class="t-lab">状态药丸 · 11 / 500</span><span style="font-size:11px;font-weight:500;padding:2px 8px;border-radius:6px;background:#e9f9f1;color:#0f9d63">✓ 已完成</span></div>
+    </div>
+    <p class="muted" style="font-size:12.5px;margin-top:8px">时间统一 <code>font-variant-numeric: tabular-nums</code>；中文标题使用负字距 <code>-0.01em</code>；正文不使用 12.5px 以下字号。</p>
+
+    <h3>4.3 间距与圆角</h3>
+    <table>
+      <thead><tr><th>Token</th><th>值</th><th>用途</th></tr></thead>
+      <tbody>
+        <tr><td>间距基数</td><td>4 / 8 / 12 / 16 / 24 / 28</td><td>控件内边距、卡片内边距、区块间距统一走这 6 档</td></tr>
+        <tr><td>页面外边距</td><td>16px（桌面）/ 14px（≤1080）/ 8px（≤768）</td><td>替换现有 24px 统一 padding，缓解左侧栏与卡片之间的挤迫</td></tr>
+        <tr><td>面板间距</td><td>12px（桌面）/ 10px（≤1080）/ 0（≤768）</td><td>历史会话卡与聊天卡之间</td></tr>
+        <tr><td>圆角</td><td>面板 14 / 卡片 12 / 输入框 16 / 导航项 10 / 控件 8–9 / 药丸 999</td><td>统一现有 8/10/12/16 混用</td></tr>
+        <tr><td>阴影</td><td>xs：<code>0 1px 2px rgba(16,24,40,.05)</code>；卡：<code>0 1px 2px rgba(16,24,40,.04), 0 10px 28px -14px rgba(16,24,40,.12)</code></td><td>去掉输入区 <code>0 6px 20px rgba(0,0,0,.08)</code> 重阴影；只给输入框与浮层用卡级阴影</td></tr>
+        <tr><td>焦点环</td><td><code>0 0 0 4px rgba(109,94,242,.14)</code></td><td>所有可交互元素 <code>:focus-visible</code> 统一使用</td></tr>
+      </tbody>
+    </table>
+
+    <h3>4.4 组件规格</h3>
+    <div class="spec-grid">
+      <div class="spec">
+        <h4>左侧 Rail（212px / 收起 64px / ≤1080 196px）</h4>
+        <ul>
+          <li>Logo 32px 渐变方块保留为唯一品牌色块；平台名 15px/700。</li>
+          <li>导航项 38px 高、10px 圆角、13.5px/500；图标 18px 单色（<code>ink-400</code>），去掉 10 色马卡龙底块。</li>
+          <li>hover：<code>#F4F5F9</code>；active：<code>brand-50</code> 底 + <code>brand-700</code> 字 + 左侧 3×16px 强调条。</li>
+          <li>分组标题 11px/600 <code>ink-400</code>；底部用户行头像 30px <code>brand-50</code> 底；退出登录 hover 才变红。</li>
+          <li>折叠按钮改为 22px 细边白圆钮，贴缝悬浮保留位置但降低对比度（或实现期可移入 branding 行右侧）。</li>
+        </ul>
+      </div>
+      <div class="spec">
+        <h4>历史会话面板（280px）</h4>
+        <ul>
+          <li>头部 14px 16px 10px：标题 13.5/650；「新对话」改为 <code>brand-50</code> 软底按钮（高 30px，12.5/600，+ 图标）。</li>
+          <li>会话行：9px 10px 内边距、10px 圆角、行间 2px；标题 13.5/500 单行省略，右侧 70px 槽位放时间（11.5 <code>ink-400</code>），hover 时时间淡出、三个操作按钮淡入（同槽位不额外占宽）。</li>
+          <li>元信息强制单行 <code>nowrap</code>，用独立 <code>·</code> span 连接，不再出现行首孤立间隔点；站点徽章缩小为 10.5px/16px 高浅灰胶囊。</li>
+          <li>选中态：<code>brand-50</code> 浅底 + 左侧 3×18px 强调条，不再使用蓝色描边矩形。</li>
+          <li>「已归档」折叠行改为 ghost 按钮样式（12px <code>ink-400</code>，hover 变深），保留原折叠逻辑与 <code>RECENT_KEEP</code> 规则。</li>
+          <li>时间展示建议统一为 <code>MM-DD HH:mm</code>，分组标题已说明「更早/今天/昨天」。</li>
+        </ul>
+      </div>
+      <div class="spec">
+        <h4>空态欢迎区 + 摘要卡（720px 同轴）</h4>
+        <ul>
+          <li>顶部加 <code>TestPilot · 测试智能体</code> 小徽标（24px 渐变图标 + 12.5/600 字，文案来自现有欢迎语）。</li>
+          <li>H1 28px/700 <code>ink-900</code>，去掉内联 Bot 图标；副文案 14px/1.75 <code>ink-500</code>，最大 560px。</li>
+          <li>示例 chips：34px 高胶囊，hover 变 <code>brand-50</code> 底 + <code>brand-200</code> 边；点击后仍填满输入框（可顺带聚焦并滚到底部）。</li>
+          <li>摘要卡两列 grid gap 12、margin-top 28：26px 图标色块（用例 <code>brand-50</code>、运行 <code>ok-50</code>）+ 标题 13.5/600 + 右侧 12.5 链接带箭头。</li>
+          <li>行高 10px 内边距 + 1px 实底线 <code>#F1F2F7</code>（去掉虚线）；药丸 20px 高、6px 圆角。</li>
+        </ul>
+      </div>
+      <div class="spec">
+        <h4>输入区（760px 同轴，单层白卡）</h4>
+        <ul>
+          <li>外框 16px 圆角、1px <code>line-strong</code>、卡级阴影；聚焦时边框 <code>brand-500</code> + 4px <code>brand-50</code> 焦点环。</li>
+          <li>textarea 去掉灰底内盒：14.5px/1.6、min-height 48px、padding 14px 16px 4px，透明底；移动端 16px 防 iOS 缩放。</li>
+          <li>底栏分两组：左「工具」（知识库带计数徽章 / 全链路 / 附件 / 记忆库），右「参数 + 发送」（深度思考胶囊 30px、产品/测试/开发分段器 30px、提示词 30px、发送 34px 品牌圆钮）。</li>
+          <li>统一所有工具按钮为 32px 透明 hover 按钮、圆角 8；所有控件高 30px 对齐，不再出现 26 vs 34 混排。</li>
+          <li>迭代引用 chip、附件 chip 保留原有位置与逻辑，换成同一套 <code>brand-50</code> 样式；流式停止按钮沿用圆形危险色。</li>
+        </ul>
+      </div>
+    </div>
+
+    <h3>4.5 交互状态</h3>
+    <p>
+      <span class="pill-state">默认</span>
+      <span class="pill-state" style="background:#f4f5f9;color:#101828">Hover · #F4F5F9 / 边框 brand-200</span>
+      <span class="pill-state" style="background:#f2f0ff;color:#4c3fd1">Active / 选中 · brand-50 + 强调条</span>
+      <span class="pill-state" style="box-shadow:0 0 0 3px rgba(109,94,242,.18);background:#fff">Focus-visible · 4px 品牌焦点环</span>
+      <span class="pill-state" style="background:#e7e4fb;color:#b4acf2">Disabled · 紫灰 45%</span>
+      <span class="pill-state" style="background:#fff1f0;color:#d83931">Streaming · 危险红停止钮</span>
+    </p>
+    <ul>
+      <li>会话行 hover 的 ✏️/✨/🗑 三个操作保留原有 stopPropagation 与确认逻辑，只改成浮在时间槽位上的 22px 按钮，触屏端沿用现有 ±10px 伪元素热区。</li>
+      <li>所有 transition 收敛为 120–150ms ease；去掉 <code>transform: scale(1.05)</code> 这类夸张反馈。</li>
+      <li>为可点击容器补 <code>role="button" tabIndex=0</code> 与键盘 Enter/Space 支持（可放在实现阶段，不影响现有行为）。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>五、方向 B 的差异点（如选 B 需知）</h2>
+    <ul>
+      <li><b>Token：</b>品牌渐变更亮（<code>#7B6CFF → #4F8DF7</code>），画布改为淡紫径向渐变 <code>#F7F6FC</code>，面板描边带紫（<code>#E6E1FA</code>）。</li>
+      <li><b>侧栏：</b>深靛蓝渐变（<code>#171233 → #231A55</code>），激活项渐变填充 + 光晕；<b>这是全站壳层</b>，所有一级页面（知识库、用例库、测试中心、模型配置、用户管理、使用统计）都会一起变深，必须整体回归。</li>
+      <li><b>Hero：</b>52px 品牌徽标 + 30px 渐变标题关键词；摘要卡图标改为渐变底；新建对话与发送按钮使用渐变填充。</li>
+      <li><b>移动端：</b>底部导航条同步变深色；其余结构（顶栏、抽屉）与 A 相同。</li>
+      <li><b>风险：</b>渐变与彩色元素多，如果后续聊天流/任务卡也沿用，很容易重新变成「颜色噪音」；建议仅当老板明确希望全站品牌升级时选 B。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>六、兼容性与实现边界 <small>桌面 / 移动端 + T-9 零冲突</small></h2>
+    <h3>6.1 断点策略</h3>
+    <table>
+      <thead><tr><th>区间</th><th>布局</th><th>关键改动</th></tr></thead>
+      <tbody>
+        <tr><td>≥ 1081px（桌面）</td><td>rail 212px + [会话卡 280px ｜ 聊天卡 1fr]，页面 padding 16px、gap 12px，最大宽度 1560px 居中</td><td>只改视觉，不改 DOM 结构</td></tr>
+        <tr><td>769 – 1080px（窄桌面）</td><td>rail 196px + [会话卡 248px ｜ 聊天卡 1fr]，padding 14px、gap 10px</td><td>沿用现有 1080 断点位置</td></tr>
+        <tr><td>≤ 768px（移动端）</td><td>保持现有：顶栏 52px、单列聊天卡、会话面板变左侧抽屉（<code>.conv-panel</code> / <code>.app-main.conv-open</code> / <code>.gh-menu</code> / <code>.conv-backdrop</code> / <code>.conv-close</code>），底部导航 56px</td><td>所有移动端规则继续只写在 <code>@media (max-width: 768px)</code> 内；输入区工具栏改为两行：第一行「工具 + 发送」，第二行「深度思考 + 角色 + 提示词」，不再 nowrap</td></tr>
+      </tbody>
+    </table>
+    <h3>6.2 与 T-9（会话抽屉关闭按钮 + 移动端 CSS 收进媒体查询）的兼容</h3>
+    <ul>
+      <li>保留 <code>.conv-close</code>、<code>.conv-backdrop</code>、<code>.app-main.conv-open</code>、<code>.gh-menu</code> 的类名、DOM 位置和开合行为不变；本次只改这些元素的颜色/尺寸 token，且规则仍写在 768 媒体查询块内。</li>
+      <li>不在 <code>ConversationPicker.tsx</code> 的 <code>side-head</code> 区域（含关闭按钮）做结构改动；只调整 <code>renderItem</code> 内部包装（<code>.ci-top</code> / <code>.ci-right</code>）与归档按钮的 <code>className</code>。</li>
+      <li>建议等 T-9 合入后再动手（或在其分支上 rebase），避免同行冲突。</li>
+    </ul>
+    <h3>6.3 功能与选择器保真清单</h3>
+    <ul>
+      <li><b>不改</b>：chatStore / taskStore / 所有 API、轮询、流式发送、停止生成、autoGrow、迭代引用、附件校验、知识库多选 popover、记忆库存入、深度思考 localStorage、角色多选、提示词弹窗、跨页 <code>nav-to</code>、引用跳转。</li>
+      <li><b>保留类名/data-testid</b>：<code>.hist-item .active</code>、<code>.h-op .h-ren / .h-ai</code>、<code>.h-del</code>、<code>.h-edit</code>、<code>.h-meta</code>、<code>.conv-site-badge</code>、<code>.side-head</code>、<code>.qtag</code>、<code>.sample-chip</code>、<code>.welcome</code>、<code>.home-cards</code>、<code>.home-card</code>、<code>data-testid="home-recent-cases" / "home-recent-runs"</code>、<code>.hc-more</code>、<code>.chat-input-wrap</code>、<code>.chat-input-row</code>、<code>.input-toolbar</code>、<code>.input-body</code>、<code>.icon-btn</code>、<code>.send-btn</code>、<code>.think-toggle</code>、<code>.role-picker</code>、<code>.prompt-btn</code>、<code>.iter-ref-chip</code>、<code>.file-chip</code>、<code>.gh-menu</code>、<code>.conv-close</code>、<code>.conv-backdrop</code> 等；新样式以「原有类名 + 新类名」共存方式添加。</li>
+      <li><b>实现方式</b>：在 <code>base.css</code> 末尾追加独立区块（沿用 V4.3 / V5.x 覆盖模式），只新增少量包装类；不动旧规则，便于回滚。</li>
+      <li><b>预计改动</b>：<code>frontend/src/styles/base.css</code>（新增约 220–280 行）+ <code>ChatPanel.tsx</code>（欢迎区/底栏分组的少量标签与类名）+ <code>ConversationPicker.tsx</code>（<code>renderItem</code> 内包装与类名），无后端改动。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>七、验收清单（实现阶段逐项核对）</h2>
+    <ul class="checklist">
+      <li>1440×900 / 1280×800 / 1024×768 截图与原型一致，无横向滚动。</li>
+      <li>390×844（移动端）：欢迎区不遮挡输入区；输入工具栏两行不溢出；textarea 字号 16px。</li>
+      <li>会话行 hover 出现重命名/AI 标题/删除，时间槽位不抖动；点击空白处重命名仍 blur 提交。</li>
+      <li>归档折叠展开/收起、当前会话不归档、按天分组逻辑不变。</li>
+      <li>示例 chip 点击填入输入框并聚焦；Enter 发送 / Shift+Enter 换行正常。</li>
+      <li>知识库 popover、附件 chip、迭代引用 chip、流式停止、记忆库禁用态样式正常。</li>
+      <li>✅ 最近用例 / 最近测试运行数据与跳转链接行为不变（`data-testid` 仍在）。</li>
+      <li>✅ 移动端会话抽屉 <code>conv-close</code> 可见可点、遮罩点击关闭、抽屉滚动正常。</li>
+      <li>✅ 键盘 Tab 焦点可依次到达导航、会话行、chips、工具按钮、发送，焦点环可见。</li>
+      <li>✅ 现有 e2e 选择器全部通过；无控制台错误。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>八、交付物与下一步</h2>
+    <ul>
+      <li>本提案：<code>docs/ui-proposal-ai-home/proposal.html</code></li>
+      <li>现状走查标注：<code>current-annotated.png</code>（<code>annotated-current.html</code>）</li>
+      <li>可交互原型：<code>prototype-a.html</code> / <code>prototype-b.html</code>（浏览器直接打开，支持示例填充、角色切换、抽屉开合）</li>
+      <li>原型截图：<code>a-desktop.png</code> <code>a-mobile.png</code> <code>a-mobile-drawer.png</code> <code>b-desktop.png</code> <code>b-mobile.png</code></li>
+    </ul>
+    <div class="callout"><b>下一步：</b>请确认方向（推荐 A；若想保留品牌感可把 B 的 Logo/Hero 元素嫁接到 A）。确认后我再动手改代码，并等 T-9 会话抽屉改动合入后再落 <code>ConversationPicker.tsx</code> 的行结构改动。</div>
+  </section>
+
+  <footer>AI 会话首页重设计提案 · 2026-12-15 · 仅方案与原型，未修改任何应用代码</footer>
+</div>
+</body>
+</html>

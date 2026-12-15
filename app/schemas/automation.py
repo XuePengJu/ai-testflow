@@ -10,6 +10,12 @@ from typing import Any, Optional
 from pydantic import BaseModel
 
 
+class TargetUpdate(BaseModel):
+    """PATCH /api/targets/{id} 请求体：字段缺省 = 不改。"""
+    name: Optional[str] = None
+    base_url: Optional[str] = None
+
+
 class TargetOut(BaseModel):
     id: str
     name: str

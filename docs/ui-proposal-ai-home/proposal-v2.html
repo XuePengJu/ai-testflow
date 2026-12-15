@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>AI 会话首页 + Xmind 专注布局 · 修订提案（方向 C · 雾白同色系）</title>
+<style>
+  :root{
+    --ink:#12141C; --ink2:#363D4E; --ink3:#5F6779; --ink4:#8C94A6;
+    --line:#DFE3EE; --bg:#E9ECF4; --card:#fff;
+    --brand:#4B45D6; --brand-50:#EEEDFD; --brand-100:#DFDCFB;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","HarmonyOS Sans SC","Microsoft YaHei",sans-serif;font-size:14px;line-height:1.7;-webkit-font-smoothing:antialiased}
+  .page{max-width:1180px;margin:0 auto;padding:36px 28px 80px}
+  header.hero{background:#fff;border:1px solid var(--line);border-radius:18px;padding:30px 32px;margin-bottom:18px}
+  .kicker{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:600;color:var(--brand);background:var(--brand-50);border-radius:999px;padding:4px 11px}
+  h1{font-size:28px;line-height:1.3;margin:14px 0 8px;letter-spacing:-.015em}
+  .lead{font-size:14.5px;color:var(--ink3);margin:0;max-width:880px}
+  section{background:#fff;border:1px solid var(--line);border-radius:16px;padding:24px 28px;margin-bottom:16px}
+  h2{font-size:19px;line-height:1.35;margin:0 0 8px;letter-spacing:-.01em}
+  h2 small{font-size:12.5px;font-weight:500;color:var(--ink4);margin-left:8px;letter-spacing:0}
+  h3{font-size:14.5px;margin:20px 0 8px}
+  p{margin:8px 0;color:var(--ink2)}
+  .muted{color:var(--ink3)}
+  ul{margin:8px 0;padding-left:20px;color:var(--ink2)}
+  li{margin:4px 0}
+  code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;background:#F1F3F9;border-radius:5px;padding:1px 5px;color:#3B4254}
+  .shot{border:1px solid var(--line);border-radius:12px;overflow:hidden;background:#fff;display:block;margin:12px 0 6px}
+  .shot img{display:block;width:100%;height:auto}
+  .cap{font-size:12px;color:var(--ink4);margin:0 0 10px}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+  .grid3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+  table{width:100%;border-collapse:collapse;font-size:13px;margin:10px 0}
+  th,td{text-align:left;padding:8px 10px;border-bottom:1px solid #ECEEF5;vertical-align:top}
+  th{font-size:12px;font-weight:600;color:var(--ink3);background:#FAFBFD}
+  .card{border:1px solid var(--line);border-radius:12px;padding:14px 16px;background:#FBFBFE}
+  .card h4{margin:0 0 6px;font-size:13.5px}
+  .card ul{margin:0;padding-left:18px;font-size:12.5px}
+  .swatches{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-top:12px}
+  .sw{border:1px solid var(--line);border-radius:10px;overflow:hidden;font-size:11.5px}
+  .sw .chip{height:44px}
+  .sw .lab{padding:6px 8px;background:#fff}
+  .sw .lab b{display:block;font-size:12px;font-weight:600}
+  .sw .lab span{color:var(--ink4);font-family:ui-monospace,Menlo,monospace;font-size:11px}
+  .callout{border-left:3px solid var(--brand);background:#F6F5FF;border-radius:0 10px 10px 0;padding:12px 16px;margin:14px 0;font-size:13px;color:#342F66}
+  .callout b{color:var(--brand)}
+  .num{font-variant-numeric:tabular-nums;font-weight:600;color:var(--brand)}
+  footer{font-size:12px;color:var(--ink4);text-align:center;margin-top:24px}
+  @media (max-width:820px){
+    .page{padding:20px 14px 60px}
+    header.hero,section{padding:20px 16px}
+    .grid2,.grid3{grid-template-columns:1fr}
+    .swatches{grid-template-columns:repeat(2,minmax(0,1fr))}
+  }
+</style>
+</head>
+<body>
+<div class="page">
+
+  <header class="hero">
+    <span class="kicker">修订提案 · 方向 C「雾白同色系」</span>
+    <h1>左栏收窄可收起，打开用例 / Xmind 全部让位；壳层换成同一套雾白冷灰蓝</h1>
+    <p class="lead">按反馈改了三件事：① 左侧两栏不再常驻占空间——全局 rail 默认收成 64px 图标条，历史会话可一键收起；打开用例/思维导图时<b>两栏全部隐藏</b>，Xmind 画布满宽。② 取消「左深右浅」的拼色，整个壳层统一到同一冷灰蓝家族（无深色大块），品牌色改为更稳的靛蓝 <code>#4B45D6</code>。③ 仍只出方案与原型，未改应用代码。</p>
+  </header>
+
+  <section>
+    <h2>一、空间怎么分：三个视图三种壳 <small>桌面端（≥1081px）</small></h2>
+    <table>
+      <thead><tr><th style="width:150px">视图</th><th>左侧两栏怎么处理</th><th>主内容得到多少</th></tr></thead>
+      <tbody>
+        <tr>
+          <td><b>AI 会话</b></td>
+          <td>全局 rail 默认 <b>64px 纯图标条</b>（hover 提示文字，可按需展开到 208px）；历史会话从 250px 收到 <b>260px</b> 并新增收起按钮，收起后仅在聊天卡左上角留一枚「历史会话」胶囊按钮。</td>
+          <td>1440 屏下聊天卡内容宽 <span class="num">916 → 1076px</span>（+160px，约 +17%）；收起历史会话后 <span class="num">1348px</span>（约 +47%）。</td>
+        </tr>
+        <tr>
+          <td><b>用例库</b></td>
+          <td>全局 rail 保持 64px 图标条；分类树（224px）加收起按钮 → 只剩图标条 + 可折叠分类树，不再出现两栏常驻夹击表格。</td>
+          <td>表格区 1440 屏下约 <span class="num">1080px</span>；分类树收起后约 1320px。不展示历史会话栏。</td>
+        </tr>
+        <tr>
+          <td><b>任务详情 / Xmind</b><br/><span class="muted" style="font-weight:400">（打开用例后的整页）</span></td>
+          <td><b>左侧两栏都不展示</b>：全局 rail 隐藏、历史会话本就不渲染。顶栏左侧放一个 ☰ 按钮，点击以浮层方式展开全局导航；返回仍用「← 用例库」或 Esc。原底部 footer 的缩放/导出控件改为画布右下角悬浮胶囊，「继续优化」主按钮移到顶栏右侧，省掉整行底栏。</td>
+          <td>Xmind 画布 1440×900 屏下约 <span class="num">1230×695 → 1440×810px</span>：宽 +210px（约 +17%）、高约 +115px、可用面积约 <span class="num">+35%</span>；1920 屏宽下同样多出 210px。全屏按钮仍保留。</td>
+        </tr>
+      </tbody>
+    </table>
+    <div class="callout"><b>直接回答：</b>打开用例（任务详情 / 思维导图）时<b>不需要展示左侧那两个栏</b>——它们属于工作台浏览态，不属于阅读/导图态。进入任务详情即切换到「专注布局」，画布占满视口；需要切页面时用左上角 ☰ 浮层导航即可。</div>
+
+    <h3>AI 会话首页（新配色 + 64px rail，历史会话展开 / 收起）</h3>
+    <a class="shot" href="c-desktop.png" target="_blank"><img src="c-desktop.png" alt="方向 C 桌面端 AI 会话首页"/></a>
+    <p class="cap">默认态：rail 64px 图标条 + 历史会话 260px（带收起按钮）；聊天卡 1076px 宽。</p>
+    <a class="shot" href="c-desktop-collapsed.png" target="_blank"><img src="c-desktop-collapsed.png" alt="方向 C 收起历史会话"/></a>
+    <p class="cap">收起历史会话后：聊天卡拉满整行，左上角保留「历史会话」恢复按钮。</p>
+
+    <h3>打开用例 / 思维导图（专注布局，左栏全部让位）</h3>
+    <a class="shot" href="xmind-desktop.png" target="_blank"><img src="xmind-desktop.png" alt="Xmind 专注布局"/></a>
+    <p class="cap">无全局 rail、无历史会话栏；顶栏 48px + Tab 行 42px，其余全部给画布；缩放/导出控件悬浮在画布右下角，不再占垂直空间。</p>
+
+    <h3>移动端（390×844）</h3>
+    <div class="grid2">
+      <div>
+        <a class="shot" href="c-mobile.png" target="_blank"><img src="c-mobile.png" alt="方向 C 移动端"/></a>
+        <p class="cap">移动端结构与现有实现一致（52px 顶栏 + 单列聊天卡 + 会话抽屉 + 56px 底部导航），只同步新色板与圆角。</p>
+      </div>
+      <div>
+        <div class="card" style="height:100%">
+          <h4>移动端空间策略（不在本次改结构）</h4>
+          <ul>
+            <li>移动端本来就不展示桌面 rail 的宽度占位；底部导航固定 56px。</li>
+            <li>会话列表已是覆盖式抽屉，不占主内容宽度；T-9 的关闭按钮与遮罩行为全部保留。</li>
+            <li>打开用例在 ≤768px 仍走现有全屏详情弹窗，本次不引入新交互。</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>二、颜色重新设计：取消「左深右浅」，统一为雾白冷灰蓝 <small>方向 C</small></h2>
+    <p>上一版方向 B 的深靛蓝侧栏确实和右侧白底形成强割裂，显得左边重、右边轻。这版把<b>整个壳层放进同一冷灰蓝家族</b>：画布 <code>#E9ECF4</code>、rail <code>#F4F5FA</code>、卡片纯白；不用任何深色大块，靠「浅灰蓝底 → 白卡」的轻微层次和更深的文字对比（<code>#12141C</code>）提升质感；品牌色收敛为靛蓝 <code>#4B45D6</code>，只出现在 Logo、主按钮、激活态和少量图标上。</p>
+    <div class="swatches">
+      <div class="sw"><div class="chip" style="background:#E9ECF4"></div><div class="lab"><b>画布 bg</b><span>#E9ECF4</span></div></div>
+      <div class="sw"><div class="chip" style="background:#F4F5FA"></div><div class="lab"><b>Rail 底色</b><span>#F4F5FA</span></div></div>
+      <div class="sw"><div class="chip" style="background:#fff;border-bottom:1px solid #DFE3EE"></div><div class="lab"><b>卡片 surface</b><span>#FFFFFF</span></div></div>
+      <div class="sw"><div class="chip" style="background:#DFE3EE"></div><div class="lab"><b>描边 line</b><span>#DFE3EE</span></div></div>
+      <div class="sw"><div class="chip" style="background:#12141C"></div><div class="lab"><b>主文字</b><span>#12141C</span></div></div>
+      <div class="sw"><div class="chip" style="background:#363D4E"></div><div class="lab"><b>正文</b><span>#363D4E</span></div></div>
+      <div class="sw"><div class="chip" style="background:#5F6779"></div><div class="lab"><b>辅助文字</b><span>#5F6779</span></div></div>
+      <div class="sw"><div class="chip" style="background:#8C94A6"></div><div class="lab"><b>弱化文字</b><span>#8C94A6</span></div></div>
+      <div class="sw"><div class="chip" style="background:#4B45D6"></div><div class="lab"><b>品牌主色</b><span>#4B45D6</span></div></div>
+      <div class="sw"><div class="chip" style="background:#635BFF"></div><div class="lab"><b>品牌亮色</b><span>#635BFF</span></div></div>
+      <div class="sw"><div class="chip" style="background:#EEEDFD"></div><div class="lab"><b>品牌浅底</b><span>#EEEDFD</span></div></div>
+      <div class="sw"><div class="chip" style="background:linear-gradient(135deg,#635BFF,#4B7BF5)"></div><div class="lab"><b>品牌渐变（仅 Logo/根节点）</b><span>#635BFF → #4B7BF5</span></div></div>
+      <div class="sw"><div class="chip" style="background:#E8F8F1"></div><div class="lab"><b>成功底 / 字</b><span>#E8F8F1 · #0E9F6E</span></div></div>
+      <div class="sw"><div class="chip" style="background:#FEF3E6"></div><div class="lab"><b>警示底 / 字</b><span>#FEF3E6 · #B45309</span></div></div>
+      <div class="sw"><div class="chip" style="background:#FEECEB"></div><div class="lab"><b>危险底 / 字</b><span>#FEECEB · #D92D20</span></div></div>
+      <div class="sw"><div class="chip" style="background:#F7F8FC"></div><div class="lab"><b>导图画布底</b><span>#F7F8FC + 点阵</span></div></div>
+    </div>
+    <ul>
+      <li><b>层级手段</b>：rail 保持浅雾灰蓝、去掉彩色图标块（单色图标 + 白色 active 胶囊 + 3px 靛蓝竖条）；主内容白卡；画布比 rail 略深一档，形成「底 → 边 → 面」关系，而不是深浅对撞。</li>
+      <li><b>去掉廉价感</b>：文字对比加深（旧 <code>#8f959e</code> 辅助字换成 <code>#5F6779</code>，元信息用 <code>#8C94A6</code>）；边框统一 <code>#DFE3EE</code>；阴影收敛为极轻的两级；主按钮/新建对话使用实心靛蓝而非淡紫描边。</li>
+      <li><b>Xmind 画布</b>：底色 <code>#F7F8FC</code> 加极淡点阵与靛蓝径向光晕；根节点用品牌渐变，模块节点用 <code>#EEEDFD</code>，用例/字段保持白卡。</li>
+      <li><b>若以后要深色主题</b>：做「整屏统一深色」而不是只把左侧变深；本次不启用。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>三、落地范围与兼容</h2>
+    <ul>
+      <li><b>AI 会话（App.tsx / base.css）</b>：<code>.rail</code> 默认折叠态（<code>aitf_rail_collapsed</code> 默认值改为 1，可手动展开并记忆）；<code>.app-main-chat</code> 栅格 64 + 260 + 1fr，padding 14px 16px；历史会话收起态存本地记忆；组件样式沿用上一版方向 A 规范（会话行、Hero、摘要卡、输入区），只替换色板并新增收起按钮。</li>
+      <li><b>任务详情 / Xmind（App.tsx / TaskDetailContent.tsx / MindMapTab.tsx / base.css）</b>：<code>view === "task"</code> 时给 <code>.app-shell</code> 加 <code>focus-mode</code> 隐藏 <code>.rail</code>；<code>TaskDetailContent</code> 的 <code>mm-ctrl-slot</code> 控件迁到画布右下悬浮胶囊（复用现有按钮与 <code>MindMapTab</code> 逻辑，不新增功能）；「继续优化」按钮移到顶栏右侧；左上角新增 ☰ 打开现有导航（以浮层复用 rail 菜单）。不改 <code>MindMapTab</code> 的 mind-elixir 实例逻辑与 <code>fitInitialView</code>。</li>
+      <li><b>用例库</b>：只把全局 rail 变 64px；分类树收起按钮为后续可选项（本轮建议先跟着 rail 收窄，不加新交互也可）。</li>
+      <li><b>与 T-9 的关系</b>：<code>.conv-close</code> / <code>.conv-backdrop</code> / <code>.app-main.conv-open</code> / <code>.gh-menu</code> 的类名、DOM 位置、开合行为和学习成本全部不变；移动端新样式仍只写在 <code>@media (max-width: 768px)</code> 内；<code>ConversationPicker</code> 只改 <code>renderItem</code> 内部包装与归档行类名，不动 <code>side-head</code> 关闭按钮。仍建议等 T-9 合入后再落代码。</li>
+      <li><b>选择器保真</b>：所有现有 <code>data-testid</code>、<code>.hist-item</code>、<code>.h-op</code>、<code>.h-edit</code>、<code>.sample-chip</code>、<code>.home-card</code>、<code>.gh-menu</code>、<code>.conv-*</code>、<code>.mm-ctrl-*</code> 保留；新增样式放 <code>base.css</code> 末尾独立区块，可整体回滚。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>四、文件与下一步</h2>
+    <ul>
+      <li>新版 AI 会话原型：<code>prototype-c.html</code>（截图 <code>c-desktop.png</code> / <code>c-desktop-collapsed.png</code> / <code>c-mobile.png</code>）</li>
+      <li>Xmind 专注布局原型：<code>prototype-xmind.html</code>（截图 <code>xmind-desktop.png</code>）</li>
+      <li>上一版走查标注与规范仍可参考：<code>current-annotated.png</code>、<code>proposal.html</code>、<code>prototype-a.html</code>（方向 B 已按反馈弃用）</li>
+    </ul>
+    <div class="callout"><b>下一步：</b>请确认这版的「左栏收窄 + 用例/Xmind 专注布局 + 雾白同色系」是否 ok；有想改的色值或宽度直接说，我改完原型再落代码。</div>
+  </section>
+
+  <footer>方向 C 修订提案 · 2026-12-15 · 仅方案与原型，未修改任何应用代码</footer>
+</div>
+</body>
+</html>

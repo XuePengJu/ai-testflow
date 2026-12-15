@@ -1,14 +1,19 @@
 """AI 测试工作流平台 · 入口。
 
-启动：uvicorn main:app --reload --port 8000
-访问：http://127.0.0.1:8000  （前端 dashboard）
-      http://127.0.0.1:8000/docs （Swagger 接口文档）
+启动：uvicorn main:app --reload --port 8005
+访问：http://127.0.0.1:8005  （前端 dashboard）
+      http://127.0.0.1:8005/docs （Swagger 接口文档）
 
 V2：认证 + 多用户（guest/user/admin）。反代部署时才开 --proxy-headers。
 """
 import logging
+import json
 import os
 from contextlib import asynccontextmanager
+
+# 必须在任何 chromadb 相关 import 之前：系统 sqlite3 < 3.35 时切换为 pysqlite3，
+# 否则 ChromaDB 会直接抛 RuntimeError，导致向量库/知识库整体不可用（详见模块注释）。
+from app.core import sqlite_compat  # noqa: F401  isort:skip
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -28,8 +33,9 @@ class NoCacheStaticFiles(StaticFiles):
         response.headers["Cache-Control"] = "no-cache"
         return response
 
-from app.api import auth, automation, categories, chat, conversations, files, guest, knowledge, llm_config, llm_pool, prompts, quality, tasks, users
-from app.core.config import STATIC_DIR, jwt_secret_is_placeholder, ENV
+from app.api import auth, automation, categories, chat, conversations, demo, demo_reset, files, guest, internal, knowledge, llm_config, llm_pool, memory, prompts, quality, stats, tasks, users
+from app.core import demo_config
+from app.core.config import STATIC_DIR, jwt_secret_is_placeholder, ENV, AITF_MEMORY_VEC_BACKFILL_ON_BOOT
 from app.core.db import init_db, engine
 from app.core.logging_config import setup_logging
 
@@ -43,6 +49,26 @@ setup_logging()
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_db()
+
+    # P0：存量用户个人记忆库回填（幂等；失败只记日志，不阻断启动）
+    try:
+        from app.core.db import SessionLocal
+        from app.jobs.personal_kb import backfill_personal_kbs
+        _backfill_db = SessionLocal()
+        try:
+            backfill_personal_kbs(_backfill_db)
+        finally:
+            _backfill_db.close()
+    except Exception as e:  # noqa: BLE001
+        logger.warning("个人记忆库回填失败（不影响启动）：%s", e)
+
+    # V7.2：存量记忆条目向量回填开关（默认关）。刻意**不在启动路径做批量
+    # 回填**（懒加载脚本逻辑不进请求进程，避免启动阻塞）——置 1 时给出明确
+    # 提示，实际回填走独立脚本：python scripts/backfill_memory_vectors.py
+    if AITF_MEMORY_VEC_BACKFILL_ON_BOOT:
+        logger.warning(
+            "AITF_MEMORY_VEC_BACKFILL_ON_BOOT=1：本版本不在启动时回填，"
+            "请执行 python scripts/backfill_memory_vectors.py（幂等，100/批）")
 
     # JWT_SECRET 启动检测：默认占位值 → 演示 WARNING / 生产拒启
     if jwt_secret_is_placeholder():
@@ -64,15 +90,66 @@ async def lifespan(app: FastAPI):
     task_queue.recover_pending_tasks()
     task_queue.start_workers()
 
-    # M2 执行队列：与 task_queue 同模式，lifespan 启动（API 层懒启动兜底，幂等）
+    # M2 执行队列（testflow 专属）：与 task_queue 同模式，lifespan 启动
     from app.core import exec_queue
     exec_queue.recover_pending_runs()
     exec_queue.start_workers()
+
+    # V5.12 可观测性：请求统计周期落库线程（access_log 内存聚合 → request_stats 表）
+    from app.core import access_log
+    access_log.start_stats_flusher()
+
+    # P3：APScheduler 接入 —— 每晚 02:00 对话记忆提炼 + 启动回填缺失日期
+    # （失败只记日志不阻断启动；AITF_SCHEDULER=0 时全部为 no-op）
+    try:
+        from app.jobs.scheduler import init_scheduler, maybe_backfill_missing_days
+        init_scheduler()
+        maybe_backfill_missing_days()
+    except Exception as e:  # noqa: BLE001
+        logger.warning("记忆调度器初始化失败（不影响启动）：%s", e)
+
+    # V9.0 演示站：每日重置调度器（仅演示实例 AITF_DEMO_ENABLED=1 时启动）
+    try:
+        from app.jobs.demo_reset import init_demo_reset_scheduler
+        init_demo_reset_scheduler()
+    except Exception as e:  # noqa: BLE001
+        logger.warning("演示站重置调度器初始化失败（不影响启动）：%s", e)
+
+    # V9.6 演示站：模型配置自动同步（从正式站平台池拉取）
+    try:
+        from app.jobs.model_sync import init_model_sync_scheduler
+        init_model_sync_scheduler()
+    except Exception as e:  # noqa: BLE001
+        logger.warning("演示站模型同步调度器初始化失败（不影响启动）：%s", e)
 
     yield
 
     # 优雅关闭：等待队列中任务执行完毕（systemd TimeoutStopSec 兜底）
     task_queue.wait_for_drain()
+
+    # P3：关闭记忆提炼调度器（幂等；wait=False 不阻塞退出）
+    try:
+        from app.jobs.scheduler import shutdown_scheduler
+        shutdown_scheduler()
+    except Exception as e:  # noqa: BLE001
+        logger.warning("记忆调度器关闭失败：%s", e)
+
+    # V9.0 演示站：关闭每日重置调度器（幂等）
+    try:
+        from app.jobs.demo_reset import shutdown_demo_reset_scheduler
+        shutdown_demo_reset_scheduler()
+    except Exception as e:  # noqa: BLE001
+        logger.warning("演示站重置调度器关闭失败：%s", e)
+
+    # V9.6 演示站：关闭模型自动同步调度器（幂等）
+    try:
+        from app.jobs.model_sync import shutdown_model_sync_scheduler
+        shutdown_model_sync_scheduler()
+    except Exception as e:  # noqa: BLE001
+        logger.warning("演示站模型同步调度器关闭失败：%s", e)
+
+    # 关闭前把剩余统计聚合落库，防丢尾部数据
+    access_log.flush_stats_now()
 
 
 app = FastAPI(title="AI 测试工作流平台", version="0.2.0", lifespan=lifespan)
@@ -98,19 +175,24 @@ from app.core.middleware import ApiCryptoMiddleware  # noqa: E402
 app.add_middleware(ApiCryptoMiddleware)
 
 app.include_router(tasks.router, prefix="/api")
+app.include_router(quality.router, prefix="/api")
+app.include_router(automation.router, prefix="/api")
 app.include_router(auth.router, prefix="/api")
 app.include_router(guest.router, prefix="/api")
 app.include_router(users.router, prefix="/api")
 app.include_router(categories.router, prefix="/api")
 app.include_router(llm_config.router, prefix="/api")
+app.include_router(internal.router, prefix="/api")
 app.include_router(llm_pool.router, prefix="/api")
 app.include_router(chat.router, prefix="/api")
 app.include_router(files.router, prefix="/api")
 app.include_router(conversations.router, prefix="/api")
 app.include_router(knowledge.router, prefix="/api")
-app.include_router(quality.router, prefix="/api")
-app.include_router(automation.router, prefix="/api")
 app.include_router(prompts.router, prefix="/api")
+app.include_router(stats.router, prefix="/api")
+app.include_router(memory.router, prefix="/api")
+app.include_router(demo.router, prefix="/api")
+app.include_router(demo_reset.router, prefix="/api")
 
 
 @app.get("/health")
@@ -121,8 +203,24 @@ def health():
 @app.get("/", response_class=HTMLResponse)
 def index():
     # no-cache：入口页不缓存，部署后普通刷新即生效（assets 带内容哈希可强缓存）
+    html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    # V9.0 演示站：在 </head> 前注入演示标识脚本（仅演示实例，正式站零影响）。
+    # 用 <base> + data-* 标记让前端 AuthContext 感知演示模式（见 frontend 改造）。
+    if demo_config.AITF_DEMO_ENABLED:
+        # __AITF_DEMO__：前端 Banner / 免登录开关；
+        # __AITF_API_BASE__：子路径前缀（前端请求出口统一补，避免打回正式站 8005）
+        banner = (
+            '<script>window.__AITF_DEMO__={is_demo:true,'
+            f'guide_url:{json.dumps(demo_config.AITF_DEMO_GUIDE_URL)},'
+            f'reset_cron:{json.dumps(f"{demo_config.AITF_DEMO_RESET_HOUR:02d}:{demo_config.AITF_DEMO_RESET_MINUTE:02d}")},'
+            f'reset_enabled:{json.dumps(bool(demo_config.AITF_DEMO_RESET_ENABLED))}'
+            '};'
+            f'window.__AITF_API_BASE__={json.dumps(demo_config.AITF_DEMO_BASE_PATH or "")};'
+            '</script>'
+        )
+        html = html.replace("</head>", banner + "</head>")
     return HTMLResponse(
-        (STATIC_DIR / "index.html").read_text(encoding="utf-8"),
+        html,
         headers={"Cache-Control": "no-cache"},
     )
 

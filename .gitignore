@@ -19,6 +19,13 @@ logs/
 # 前端构建产物（不入库，本地构建后打包上传服务器部署）
 frontend/dist/
 
+# 本地同步备份目录（迁移前整份拷贝，仅本机留存，不入库）
+_sync-backup/
+
+# 一次性探针/临时脚本（读本地 storage_state、跑完即弃）
+frontend/scripts/tmp-*.mjs
+frontend/scripts/.e2e-prod-tmp.mjs
+
 # Python 缓存
 __pycache__/
 *.pyc
@@ -47,3 +54,7 @@ frontend/vite.config.ts.timestamp-*.mjs
 
 # pytest 覆盖率产物
 .coverage
+
+# 设计稿目录内的旧版源码快照（备份用，非交付物）
+docs/ui-proposal-ai-home/_backup-before-impl/
+docs/ui-proposal-ai-home/_backup-before-title/

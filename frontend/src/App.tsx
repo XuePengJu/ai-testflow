@@ -16,12 +16,14 @@
  *   （可见性规则不变：用户管理仍仅管理员可见）；
  * - 旧 nav-to detail 值兼容重定向：quality → e2e（测试中心），避免死链接；
  * - 左栏漂浮贴纸（.rail-sticker）移除；「DBERP 进销存」改名「被测系统 · DBERP」。
+ * V9.2（2026-10-12）：rail 菜单图标风格统一 —— 全部改为品牌紫淡底色块（退出登录保留红色示警）；
+ * 「用户管理」图标 Shield→Users 避免与顶部 Logo 撞图标；补齐 `.i-stats` 缺失色块。
  */
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Shield, ShieldCheck, Loader2, LogOut, Cpu,
   BookOpen, MessageSquare, UserPlus, ChevronsLeft, ChevronsRight,
-  FlaskConical, Boxes, ChevronDown, ExternalLink, Library,
+  Boxes, ChevronDown, ExternalLink, Library, BarChart3, Globe, Users, Menu, X, FlaskConical,
 } from "lucide-react";
 import { useAuth } from "./hooks/useAuth";
 import { useChatStore } from "./store/chatStore";
@@ -29,31 +31,36 @@ import { useTaskStore, startListPolling } from "./store/taskStore";
 import { useSettingsStore } from "./store/settingsStore";
 import { useCategoryStore } from "./store/categoryStore";
 import ChatPanel from "./components/chat/ChatPanel";
-import E2EPage from "./pages/E2EPage";
 import ConversationPicker from "./components/chat/ConversationPicker";
 import SelfCheckToast from "./components/SelfCheckToast";
+import { DemoBanner, DemoEnvBadge } from "./components/DemoBanner";
 import CaseLibraryPage from "./pages/CaseLibraryPage";
 import TaskDetailDrawer from "./components/task/TaskDetailDrawer";
+import TaskDetailPage from "./components/task/TaskDetailPage";
 import SettingsPage from "./pages/SettingsPage";
 import ModelConfigPage from "./pages/ModelConfigPage";
 import AdminPage from "./pages/AdminPage";
 import KnowledgePage from "./pages/KnowledgePage";
+import StatsPage from "./pages/StatsPage";
+import E2EPage from "./pages/E2EPage";
 
-type View = "main" | "cases" | "settings" | "models" | "admin" | "knowledge" | "e2e";
+type View = "main" | "cases" | "settings" | "models" | "admin" | "knowledge" | "stats" | "e2e" | "task";
 
-/** 合法视图 id（M9：quality 独立视图移除，并入测试中心 e2e） */
-const VIEWS: View[] = ["main", "cases", "settings", "models", "admin", "knowledge", "e2e"];
+/** 合法视图 id */
+const VIEWS: View[] = ["main", "cases", "settings", "models", "admin", "knowledge", "stats", "e2e"];
 
-/**
- * W3 M9 兼容重定向：旧视图标识 → 新视图。
- * quality（独立质量报告）→ e2e（测试中心，质量报告已并入为 Tab）。
- */
+/** 未知/历史残留视图标识一律回落主视图 */
 function normalizeView(v: string | null): View {
   if (v === "quality") return "e2e";
+  // 任务详情整页是瞬时视图（依赖内存里的 drawerTaskId），刷新后回落主视图
+  if (v === "task") return "main";
   return (VIEWS as string[]).includes(v || "") ? (v as View) : "main";
 }
 
 const GITHUB_REPO = "https://github.com/XuePengJu/ai-testflow";
+
+/** 个人主页（与平台同域名的站点入口） */
+const HOMEPAGE_URL = "https://agentest.vip/";
 
 /** GitHub 官方 mark（单色，随 currentColor） */
 function GithubMark({ size = 18 }: { size?: number }) {
@@ -77,13 +84,78 @@ export default function App() {
   const newConversation = useChatStore((s) => s.newConversation);
   const refreshTasks = useTaskStore((s) => s.refresh);
   const [view, setView] = useState<View>(() => normalizeView(localStorage.getItem("aitf_view")));
-  useEffect(() => { localStorage.setItem("aitf_view", view); }, [view]);
+  const [mobileNavOpen, setMobileNavOpen] = useState<boolean>(false);
+  const [mobileTargetsOpen, setMobileTargetsOpen] = useState<boolean>(false);
+  useEffect(() => { if (view !== "task") localStorage.setItem("aitf_view", view); }, [view]);
 
-  // V4.3 侧边栏折叠态（默认展开，记忆用户选择）
-  const [railCollapsed, setRailCollapsed] = useState(
-    () => localStorage.getItem("aitf_rail_collapsed") === "1"
+  // ===== 任务详情：桌面端打开独立整页，移动端（<=768px）保留弹窗 =====
+  const drawerTaskId = useTaskStore((s) => s.drawerTaskId);
+  const detailOpenSeq = useTaskStore((s) => s.detailOpenSeq);
+  const closeDetail = useTaskStore((s) => s.closeDetail);
+  const taskReturnView = useRef<View>("cases");
+  const [isNarrow, setIsNarrow] = useState<boolean>(() =>
+    typeof window !== "undefined" ? window.matchMedia("(max-width: 768px)").matches : false,
   );
-  useEffect(() => { localStorage.setItem("aitf_rail_collapsed", railCollapsed ? "1" : "0"); }, [railCollapsed]);
+  useEffect(() => {
+    const mq = window.matchMedia("(max-width: 768px)");
+    const onChange = () => setIsNarrow(mq.matches);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
+  // openDetail 触发：记录来源视图并切到整页（移动端不切，仍用弹窗）
+  useEffect(() => {
+    if (detailOpenSeq === 0 || isNarrow) return;
+    if (!useTaskStore.getState().drawerTaskId) return;
+    setView((v) => {
+      if (v === "task") return v;
+      taskReturnView.current = v;
+      return "task";
+    });
+  }, [detailOpenSeq, isNarrow]);
+  // 详情被外部关闭（如删除任务）时离开整页
+  useEffect(() => {
+    if (!drawerTaskId && view === "task") setView(taskReturnView.current || "cases");
+  }, [drawerTaskId, view]);
+
+  /** 移动端抽屉打开时允许 Esc 快速退出导航。 */
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === "Escape") setMobileNavOpen(false);
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, []);
+
+  // V5.14 首页视觉重构：全局 rail 默认折叠为 64px 图标条（新键 v2，
+  // 避免老版本首次访问自动写入的 "0" 让所有老用户仍停留在展开态）；用户可手动展开并记忆
+  const [railCollapsed, setRailCollapsed] = useState(
+    () => localStorage.getItem("aitf_rail_collapsed_v2") !== "0"
+  );
+  useEffect(() => { localStorage.setItem("aitf_rail_collapsed_v2", railCollapsed ? "1" : "0"); }, [railCollapsed]);
+  // 历史会话栏可一键收起（桌面端生效，移动端仍为覆盖式抽屉）
+  const [histCollapsed, setHistCollapsed] = useState<boolean>(
+    () => localStorage.getItem("aitf_hist_collapsed") === "1"
+  );
+  useEffect(() => { localStorage.setItem("aitf_hist_collapsed", histCollapsed ? "1" : "0"); }, [histCollapsed]);
+  // 任务详情 / 思维导图专注布局：左上角 ☰ 打开的全局导航浮层
+  const [focusNavOpen, setFocusNavOpen] = useState(false);
+  useEffect(() => { if (view !== "task") setFocusNavOpen(false); }, [view]);
+  useEffect(() => {
+    if (!focusNavOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setFocusNavOpen(false);
+        e.stopPropagation();
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [focusNavOpen]);
+
+  // V7.4.2：AI 会话里点引用 chip → 带着「文档 id + 命中分块 id」跳到知识库页定位。
+  // 用 props 下传而非 nav-to 事件：事件是同步 dispatch，而 KnowledgePage 此刻还没挂载，
+  // 监听器注册不上会直接丢消息（时序坑）。
+  const [citeTarget, setCiteTarget] = useState<{ docId: string; chunkId?: string } | null>(null);
 
   // V4.5.3 被测系统子菜单：数据源数组，后续加链接只需在 TARGETS 里追加一行
   // W3 M8：显示名规范为「被测系统 · DBERP」
@@ -118,6 +190,7 @@ export default function App() {
   // 非 admin 切到 admin 视图时踢回 main（登出/角色变化兜底）
   useEffect(() => {
     if (view === "admin" && ready && role !== "admin") setView("main");
+    if (view === "stats" && ready && role !== "admin") setView("main");
     if (view === "settings" && ready && !me) setView("main");
     // V4.2：guest 也可进知识库（只读共享库，写操作后端 403 + 前端隐藏按钮）
     if (view === "knowledge" && ready && !me) setView("main");
@@ -125,8 +198,8 @@ export default function App() {
     if (view === "models" && ready && !me) setView("main");
   }, [view, ready, role, me]);
 
-  // V4.0：跨页面跳转事件（如知识库创建后引导去设置页配置向量模型）
-  // W3 M9：旧 detail 值 quality 经 normalizeView 重定向到测试中心（e2e），避免死链接
+  // V4.0：跨页面跳转事件（如知识库创建后引导去模型配置页配置向量模型）
+  // 未知目标（历史残留 e2e/quality 等）经 normalizeView 安全回落主视图
   useEffect(() => {
     const h = (e: Event) => {
       const d = (e as CustomEvent<string>).detail;
@@ -140,6 +213,31 @@ export default function App() {
   const [scRun, setScRun] = useState(0);      // 递增触发一次检测
   const [scShow, setScShow] = useState(false);
   const runSelfCheck = () => { setScShow(true); setScRun((n) => n + 1); };
+
+  const viewTitles: Record<View, string> = {
+    main: "AI 会话",
+    cases: "用例库",
+    knowledge: "知识库",
+    models: "模型配置",
+    settings: "个人中心",
+    admin: "用户管理",
+    stats: "使用统计",
+    e2e: "测试中心",
+    task: "任务详情",
+  };
+  const mobileNavTitle: string = viewTitles[view];
+  const navigateFromMobile = (nextView: View): void => {
+    setView(nextView);
+    setMobileNavOpen(false);
+  };
+  const runMobileSelfCheck = (): void => {
+    runSelfCheck();
+    setMobileNavOpen(false);
+  };
+  const handleMobileLogout = (): void => {
+    logout();
+    setMobileNavOpen(false);
+  };
 
   if (!ready) {
     return <div className="m1-loading">加载中…</div>;
@@ -172,7 +270,128 @@ export default function App() {
   const canKb = !!me;
 
   return (
-    <div className="app-shell">
+    <>
+      <DemoBanner />
+      <div className={"app-shell" + (mobileNavOpen ? " mobile-nav-open" : "") + (view === "task" ? " focus-mode" : "") + (focusNavOpen ? " focus-nav-open" : "")}>
+      {view === "task" && <div className="focus-nav-backdrop" aria-hidden="true" onClick={() => setFocusNavOpen(false)} />}
+      <header className="mobile-topbar">
+        <button
+          className="mobile-nav-trigger"
+          type="button"
+          onClick={() => setMobileNavOpen((isOpen) => !isOpen)}
+          aria-label="打开应用菜单"
+          aria-expanded={mobileNavOpen}
+          aria-controls="mobile-app-navigation"
+        >
+          {mobileNavOpen ? <X size={22} /> : <Menu size={22} />}
+        </button>
+        <div className="mobile-nav-title">{mobileNavTitle}</div>
+        {me && role ? (
+          <button
+            className="mobile-user-trigger"
+            type="button"
+            onClick={() => navigateFromMobile("settings")}
+            aria-label="打开个人中心"
+          >
+            {role === "guest" ? <UserPlus size={18} /> : me.username.slice(0, 1).toUpperCase()}
+          </button>
+        ) : (
+          <button
+            className="mobile-user-trigger"
+            type="button"
+            onClick={() => showLogin("login")}
+            aria-label="登录或注册"
+          >
+            <Users size={18} />
+          </button>
+        )}
+      </header>
+      <div
+        className="mobile-nav-backdrop"
+        aria-hidden="true"
+        onClick={() => setMobileNavOpen(false)}
+      />
+      <aside id="mobile-app-navigation" className="mobile-nav-drawer" aria-label="应用导航">
+        <div className="mobile-nav-drawer-head">
+          <span>应用导航</span>
+          <button type="button" onClick={() => setMobileNavOpen(false)} aria-label="关闭应用菜单">
+            <X size={20} />
+          </button>
+        </div>
+        <nav className="mobile-nav-list" aria-label="移动端主导航">
+          <button className={view === "main" ? "active" : ""} type="button" onClick={() => navigateFromMobile("main")}>
+            <MessageSquare size={18} />AI 会话
+          </button>
+          <button className={view === "cases" ? "active" : ""} type="button" onClick={() => navigateFromMobile("cases")}>
+            <Library size={18} />用例库
+          </button>
+          <button className={view === "e2e" ? "active" : ""} type="button" onClick={() => navigateFromMobile("e2e")}>
+            <FlaskConical size={18} />测试中心
+          </button>
+          {canKb && (
+            <button className={view === "knowledge" ? "active" : ""} type="button" onClick={() => navigateFromMobile("knowledge")}>
+              <BookOpen size={18} />知识库
+            </button>
+          )}
+          {canKb && (
+            <button className={view === "models" ? "active" : ""} type="button" onClick={() => navigateFromMobile("models")}>
+              <Cpu size={18} />模型配置
+            </button>
+          )}
+          {role === "admin" && (
+            <button className={view === "admin" ? "active" : ""} type="button" onClick={() => navigateFromMobile("admin")}>
+              <Users size={18} />用户管理
+            </button>
+          )}
+          {role === "admin" && (
+            <button className={view === "stats" ? "active" : ""} type="button" onClick={() => navigateFromMobile("stats")}>
+              <BarChart3 size={18} />使用统计
+            </button>
+          )}
+          <div className={"mobile-target" + (mobileTargetsOpen ? " open" : "")}>
+            <button
+              className="mobile-target-toggle"
+              type="button"
+              onClick={() => setMobileTargetsOpen((isOpen) => !isOpen)}
+              aria-expanded={mobileTargetsOpen}
+            >
+              <Boxes size={18} />被测系统<ChevronDown size={18} />
+            </button>
+            <div className="mobile-target-list">
+              {TARGETS.map((target) => (
+                <a
+                  key={target.url}
+                  href={target.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={() => setMobileNavOpen(false)}
+                >
+                  <ExternalLink size={16} />{target.name}
+                </a>
+              ))}
+            </div>
+          </div>
+          <button type="button" onClick={runMobileSelfCheck}>
+            {scShow ? <Loader2 className="spin" size={18} /> : <ShieldCheck size={18} />}系统自检
+          </button>
+        </nav>
+        <div className="mobile-nav-account">
+          {!me || !role ? (
+            <button type="button" onClick={() => { showLogin("login"); setMobileNavOpen(false); }}>
+              <UserPlus size={18} />登录 / 注册
+            </button>
+          ) : (
+            <>
+              <button type="button" onClick={() => navigateFromMobile("settings")}>
+                <Users size={18} />个人中心 · {me.username}
+              </button>
+              <button className="mobile-nav-danger" type="button" onClick={handleMobileLogout}>
+                <LogOut size={18} />退出登录
+              </button>
+            </>
+          )}
+        </div>
+      </aside>
       {/* V4.3 左侧可折叠侧边栏：默认展开（图标+文字），可收起为 64px 图标态 */}
       <nav className={"rail" + (railCollapsed ? " collapsed" : "")} aria-label="主导航">
         <div className="rail-head">
@@ -182,6 +401,8 @@ export default function App() {
           <div className="rl-title" onClick={() => setView("main")} style={{ cursor: "pointer" }}>
             AgentTest
           </div>
+          {/* V9.1：顶部提示条被关闭后，环境标识降级到 logo 旁徽章兜底 */}
+          <DemoEnvBadge />
         </div>
         <button
           className="rail-collapse"
@@ -195,12 +416,7 @@ export default function App() {
         {railBtn("main", <MessageSquare />, "AI 会话", true, { active: view === "main", onClick: () => setView("main"), aria: "AI 会话 · 测试工作台", ico: "i-chat" })}
         {/* V5.5：用例库升为一级入口（原会话页右栏「我的任务」的资产化形态），全角色可见 */}
         {railBtn("cases", <Library />, "用例库", true, { active: view === "cases", onClick: () => setView("cases"), aria: "用例库 · 测试用例资产管理", ico: "i-cases" })}
-        {/* W3 M9：全链路测试更名「测试中心」，质量报告并入为 Tab（视图 id 仍为 e2e，旧链接兼容） */}
-        {railBtn("e2e", <FlaskConical />, "测试中心", true, {
-          active: view === "e2e",
-          onClick: () => setView("e2e"),
-          aria: "测试中心 · 全链路测试 + 质量报告", ico: "i-e2e",
-        })}
+        {railBtn("e2e", <FlaskConical />, "测试中心", true, { active: view === "e2e", onClick: () => setView("e2e"), aria: "测试中心 · 全链路测试 + 质量报告", ico: "i-e2e" })}
         {railBtn("knowledge", <BookOpen />, "知识库", canKb, { active: view === "knowledge", onClick: () => setView("knowledge"), aria: role === "guest" ? "知识库（访客 · 只读共享库）" : "知识库 · 文档与问答", ico: "i-kb" })}
 
         {/* W3 M8：贴纸残留（含绿色铅笔/烧杯 emoji）移除，spacer 仅作弹性占位 */}
@@ -211,7 +427,10 @@ export default function App() {
         {/* V5.3：模型配置（原一级入口下沉）；全角色可见，访客只读调度摘要 */}
         {railBtn("models", <Cpu />, "模型配置", canKb, { active: view === "models", onClick: () => setView("models"), aria: "模型配置 · 模型池与调度", ico: "i-models" })}
         {/* V5.3：管理后台改名「用户管理」（页面现已只含用户管理与访客治理）；仅管理员可见 */}
-        {railBtn("admin", <Shield />, "用户管理", role === "admin", { active: view === "admin", onClick: () => setView("admin"), aria: "用户管理（仅管理员）", ico: "i-admin" })}
+        {/* V9.2：图标 Shield→Users，避免与顶部 Logo 的 Shield 撞图标 */}
+        {railBtn("admin", <Users />, "用户管理", role === "admin", { active: view === "admin", onClick: () => setView("admin"), aria: "用户管理（仅管理员）", ico: "i-admin" })}
+        {/* V5.12 使用统计：今日/累计的业务量、LLM 调用与 HTTP 请求看板；仅管理员可见 */}
+        {railBtn("stats", <BarChart3 />, "使用统计", role === "admin", { active: view === "stats", onClick: () => setView("stats"), aria: "使用统计（仅管理员）", ico: "i-stats" })}
         {/* V4.5.3 被测系统：可折叠父项 + 子项外链（TARGETS 数组，后续追加即可） */}
         <div className={"rail-sub" + (tOpen ? " open" : "")}>
           <button
@@ -251,6 +470,17 @@ export default function App() {
           <span className="rl-txt">源码</span>
           <span className="rl-tip" aria-hidden="true">在 GitHub 上查看源码</span>
         </a>
+        <a
+          className="rail-btn"
+          href={HOMEPAGE_URL}
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label="打开个人主页 agentest.vip"
+        >
+          <span className="rl-ico i-home"><Globe size={15} /></span>
+          <span className="rl-txt">主页</span>
+          <span className="rl-tip" aria-hidden="true">打开个人主页 agentest.vip</span>
+        </a>
         {railBtn("selfcheck", scShow ? <Loader2 className="spin" /> : <ShieldCheck />, "系统自检", true, { onClick: runSelfCheck, aria: "系统自检（验证加密链路）", ico: "i-check" })}
         {/* V5.3：「设置」rail 按钮移除 —— 个人中心改由 rail 底部用户名区域进入 */}
         {!me || !role ? (
@@ -281,21 +511,49 @@ export default function App() {
       {/* 右侧内容区 */}
       <div className="app-body">
         {view === "main" && (
-          <main className="app-main app-main-chat">
-            <ConversationPicker />
-            <ChatPanel showCitations />
+          <main className={"app-main app-main-chat" + (histCollapsed ? " hist-collapsed" : "")}>
+            <ConversationPicker
+              collapsed={histCollapsed}
+              onCollapse={() => setHistCollapsed(true)}
+            />
+            <ChatPanel
+              showCitations
+              histCollapsed={histCollapsed}
+              onExpandHistory={() => setHistCollapsed(false)}
+              onCiteClick={(docId, chunkId) => {
+                setCiteTarget({ docId, chunkId });
+                setView("knowledge");
+              }}
+            />
           </main>
         )}
         {view === "cases" && <CaseLibraryPage />}
-        {view === "knowledge" && <KnowledgePage />}
         {view === "e2e" && <E2EPage />}
+        {view === "knowledge" && (
+          <KnowledgePage
+            citeTarget={citeTarget}
+            onCiteConsumed={() => setCiteTarget(null)}
+          />
+        )}
         {view === "models" && <ModelConfigPage />}
         {view === "settings" && <SettingsPage />}
         {view === "admin" && <AdminPage />}
+        {view === "stats" && <StatsPage />}
+        {view === "task" && (
+          <TaskDetailPage
+            onOpenNav={() => setFocusNavOpen((v) => !v)}
+            onBack={() => {
+              const back = taskReturnView.current || "cases";
+              closeDetail();
+              setView(back);
+            }}
+          />
+        )}
       </div>
 
-      <TaskDetailDrawer />
+      {isNarrow && view !== "task" && <TaskDetailDrawer />}
       {scShow && <SelfCheckToast runId={scRun} onDone={() => setScShow(false)} />}
-    </div>
+      </div>
+    </>
   );
 }

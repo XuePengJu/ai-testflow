@@ -5,13 +5,34 @@
 1. 使用 pytest-playwright 提供的 page fixture：每个测试函数以 `def test_xxx(page):` 形式注入 page，
    禁止自己启动浏览器 / 创建 browser / new_context，禁止 `import playwright`
 2. 元素定位优先级：get_by_role > get_by_label > get_by_placeholder > get_by_text；
-   仅在语义定位器确实无法表达时才允许 locator("css=...")，禁止裸 XPath
+   仅在语义定位器确实无法表达时才允许 locator("css=...")，禁止裸 XPath；
+   禁止 page.fill / page.click / page.select_option 等 Page 级定位 API（真实故障案例），
+   填写/点击一律 page.get_by_xxx(...).fill(...) 链式；下拉选项只能用摘要「选项：」行
+   列出的真实选项，标注 ⚠ 的空下拉（无可选项）一律跳过该步骤
 3. 每条用例对应且仅对应一个测试函数，函数名必须是 `test_{case_id 小写、'-' 换 '_'}`（如 TC-001 → test_tc_001），
    函数第一行用 docstring 写用例标题
 4. 每条用例必须至少包含一个 `expect(...)` 断言（`from playwright.sync_api import expect`）；
    禁止 time.sleep / page.wait_for_timeout，等待一律依赖 expect 与定位器自带的自动等待
-5. 页面导航统一写 `page.goto(BASE_URL + "路径")`；BASE_URL 已在文件头部定义，直接使用，不要重新定义
+5. 页面导航统一写 `page.goto(BASE_URL + "路径")`；BASE_URL 已在文件头部定义，直接使用，不要重新定义。
+   路径必须以 `/` 开头（如 "/purchase-order/add"），缺斜杠会拼出非法 URL（真实故障案例）
 6. 输入数据严格按用例的 test_data / steps 填写，不要编造用例里没有的数据
+7. 页面路径只准使用【被测系统页面结构摘要】中 `URL：` 行出现过的真实路径（如 /admin-system），
+   严禁编造摘要中不存在的路径；SPA 直接 goto 完整路径即可
+8. 定位器与断言文案必须来自页面结构摘要中 `[eN]` 行出现过的真实元素文案（或其同义短词）；
+   摘要中没有的表单标签/按钮/提示文案不要写，改用摘要里最接近的真实元素
+9. 严禁虚构跳转结果 URL（如 /permission/denied 之类摘要中不存在的地址）；
+   断言落在摘要可见的元素/文案上
+10. 元素定位与断言文案必须与【页面结构摘要】中 [eN] 行的真实文案一致（或其子串）；
+    摘要中没有的标签/占位符/提示文案一律不得出现在代码里
+11. 严禁 expect(page).to_have_title(...) 断言业务页面名（SPA 单页应用的 document.title
+    恒为站点名，不随路由变化，真实故障案例）；页面到达断言用
+    expect(page).to_have_url(BASE_URL + "/真实路径")，提交/校验反馈断言落在 [eN] 真实元素上
+12. 若摘要含「定位锚点」行：表单控件无 <label>/placeholder 关联，get_by_label 与
+    get_by_placeholder 必然超时（真实故障案例），定位一律写锚点给出的
+    page.locator('input[name="…"]') / page.locator('select[name="…"]')；
+    下拉一律 select_option(label="选项显示文本")（value 是内部 id 不是文本）；
+    元素行标注「当前值：…（页面预填）」的字段勿断言为空，已有自动生成值的输入
+    如需修改可直接 fill 覆盖
 
 【被测系统页面结构摘要】（据此选择最贴近用户视角的定位器）
 {pages_md}

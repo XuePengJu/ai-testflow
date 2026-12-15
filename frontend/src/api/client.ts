@@ -19,6 +19,10 @@ import type {
 } from "../types";
 
 export const API = "/api";
+/** 子路径部署前缀（window.__AITF_API_BASE__，单源部署为空串）。与 ai-testgen 对齐。 */
+export const RAW_API_BASE = (typeof window !== "undefined" && (window as unknown as { __AITF_API_BASE__?: string }).__AITF_API_BASE__) || "";
+export const API_BASE = RAW_API_BASE.replace(/\/+$/, "");
+export function withBase(path: string): string { return API_BASE ? API_BASE + path : path; }
 
 function cryptoOn(snap: AuthSnapshot): boolean {
   return !!(snap.token && snap.encKey && snap.me && snap.me.role !== "admin");
@@ -218,6 +222,22 @@ export function getQualityHistory(): Promise<QualityHistoryPoint[] | null> {
 /** POST /api/tasks/{task_id}/run-auto：触发执行。无 cases_json→400、进行中→409（均已由 apiJson toast） */
 export function runTaskAuto(taskId: string): Promise<ExecutionStartResp | null> {
   return apiJson<ExecutionStartResp>(`${API}/tasks/${taskId}/run-auto`, { method: "POST" });
+}
+
+/** V5.16 重新生成脚本响应 */
+export interface RegenAutoResp {
+  task_id: string;
+  auto_dir: string;
+  summary: string;
+  files: number;
+  errors: number;
+  cases: number;
+  pages_guarded: boolean;
+}
+
+/** POST /api/tasks/{task_id}/regen-auto：重新生成自动化脚本（同步 10~30s；覆盖旧脚本，执行历史保留） */
+export function regenTaskAuto(taskId: string): Promise<RegenAutoResp | null> {
+  return apiJson<RegenAutoResp>(`${API}/tasks/${taskId}/regen-auto`, { method: "POST" });
 }
 
 /** GET /api/tasks/{task_id}/executions：执行列表（新→旧） */

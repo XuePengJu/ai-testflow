@@ -7,10 +7,14 @@
  * V5.4：单条配置下线，本页只渲染模型池卡片（个人池 / 平台池）。
  */
 import { useEffect, useState } from "react";
+import { Cpu } from "lucide-react";
 import { useAuth } from "../hooks/useAuth";
+import PageHead from "../components/common/PageHead";
 import { useSettingsStore } from "../store/settingsStore";
 import LLMSlotGroup from "../components/settings/LLMSlotGroup";
+import SyncToDemoCard from "../components/settings/SyncToDemoCard";
 import EffectiveBar from "../components/settings/EffectiveBar";
+import { isDemo } from "../components/DemoBanner";
 
 export default function ModelConfigPage() {
   const { me, role } = useAuth();
@@ -66,6 +70,13 @@ export default function ModelConfigPage() {
 
   return (
     <div className="page-wrap settings-page" data-testid="models-page">
+      <PageHead
+        icon={<Cpu size={18} />}
+        title="模型配置"
+        sub={role === "guest"
+          ? "共享访客使用平台默认模型（只读）"
+          : "个人模型池优先于平台默认，按优先级自动切换"}
+      />
       <EffectiveBar />
       {role !== "guest" ? (
         <>
@@ -73,15 +84,18 @@ export default function ModelConfigPage() {
           {tab === "personal" ? (
             <LLMSlotGroup
               title="我的模型池"
-              intro="个人模型池优先于平台默认；文本槽为必配项（免费厂商可不填 Key，由平台提供）；Embedding 向量模型用于知识库入库与检索，不配置时走 mock（流程可用、检索质量差）。池内多条候选按优先级调度，撞限流自动切换。"
+              intro="个人模型池优先于平台默认；文本槽为必配项（免费厂商可不填 Key，由平台提供）；Embedding 向量模型用于知识库入库与检索，不配置时走 mock（流程可用、检索质量差）。重排模型（Rerank）用于召回结果按相关性重排，当前仅开放配置、暂未接入检索链路。池内多条候选按优先级调度，撞限流自动切换。"
               mode="personal"
             />
           ) : (
-            <LLMSlotGroup
-              title="平台默认模型池（兜底）"
-              intro="未配置个人模型的用户（含访客）使用平台池调度；免费厂商不填 Key 时由服务器环境变量提供。个人池优先于此处。"
-              mode="platform"
-            />
+            <>
+              {!isDemo() && <SyncToDemoCard />}
+              <LLMSlotGroup
+                title="平台默认模型池（兜底）"
+                intro="未配置个人模型的用户（含访客）使用平台池调度；免费厂商不填 Key 时由服务器环境变量提供。个人池优先于此处。"
+                mode="platform"
+              />
+            </>
           )}
         </>
       ) : (

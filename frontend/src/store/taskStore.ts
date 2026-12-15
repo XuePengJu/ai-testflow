@@ -27,6 +27,8 @@ interface TaskState {
   /** 导图节点 → 用例 Tab 跳转信号（每次 +1 触发 useEffect） */
   focusCaseSeq: number;
   focusCaseId: string | null;
+  /** 每次 openDetail 自增：App 据此把桌面端切到任务详情整页（同一任务重复打开也能触发） */
+  detailOpenSeq: number;
 
   refresh: () => Promise<void>;
   startPolling: (taskId: string) => void;
@@ -72,6 +74,7 @@ export const useTaskStore = create<TaskState>((set, get) => ({
   detailLoading: false,
   focusCaseSeq: 0,
   focusCaseId: null,
+  detailOpenSeq: 0,
 
   async refresh() {
     const snap = getAuthSnapshot();
@@ -149,7 +152,7 @@ export const useTaskStore = create<TaskState>((set, get) => ({
   },
 
   async openDetail(taskId) {
-    set({ drawerTaskId: taskId, detailLoading: true, detail: null });
+    set((s) => ({ drawerTaskId: taskId, detail: null, detailLoading: true, detailOpenSeq: s.detailOpenSeq + 1 }));
     try {
       const r = await api(API + "/tasks/" + taskId);
       if (!r.ok) {

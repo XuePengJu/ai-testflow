@@ -28,6 +28,7 @@ ReAct 循环：
 import json
 import logging
 import os
+import re
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -95,6 +96,58 @@ def _norm_url_key(url: str) -> tuple[str, str, str]:
     return (p.scheme, p.netloc, (p.path or "/").rstrip("/"))
 
 
+def _nav_key(url: str) -> tuple[str, str, str, str]:
+    """导航白名单 key（防编造 URL 判定专用）：保留 fragment、忽略 query 与末尾斜杠。
+
+    不能复用 _norm_url_key：它忽略 fragment，hash 路由 SPA 的所有地址都会
+    塌缩成 "/"（真实案例：DBERP 的 /#/login 与 /#/user/list 无法区分，
+    而路径式编造 URL /erp/user/login 反而看起来「合法」）。
+    """
+    try:
+        p = urlparse(url)
+    except ValueError:
+        return ("", "", "", "")
+    # 注意：urlparse 先按 "#" 切 fragment 再切 query，hash 路由地址的 query
+    # （如 /#/user/list?tab=2）会落在 fragment 里，这里一并剥掉，真正忽略 query。
+    frag = (p.fragment or "").lstrip("#").split("?", 1)[0]
+    return (p.scheme, p.netloc, (p.path or "/").rstrip("/"), frag)
+
+
+def _clickable_hints(registry: dict[str, dict], limit: int = 6) -> str:
+    """从快照注册表挑可点元素（link 优先），格式化为引导文本；无可用元素返回空串。
+
+    拦截/警告反馈附带该提示，引导 LLM 改用 browser_click 而不是编造 URL。
+    """
+    links: list[str] = []
+    buttons: list[str] = []
+    for ref, info in registry.items():
+        role = str(info.get("role") or "")
+        name = str(info.get("name") or "").strip()
+        if not name or role not in ("link", "button"):
+            continue
+        item = f"[{ref}] {role} {name}"
+        (links if role == "link" else buttons).append(item)
+    total = len(links) + len(buttons)
+    if not total:
+        return ""
+    picked = (links + buttons)[:limit]
+    text = " · ".join(picked)
+    if total > limit:
+        text += " …"
+    return text
+
+
+def _safe_error_hint(browser: Any) -> str:
+    """鸭子类型读取浏览器的 error_hint（FakeBrowser 等测试替身可能没有该方法，不能崩）。"""
+    fn = getattr(browser, "error_hint", None)
+    if not callable(fn):
+        return ""
+    try:
+        return str(fn() or "")
+    except Exception:  # noqa: BLE001  error_hint 自身异常按无错误处理
+        return ""
+
+
 def build_url_whitelist(entry_url: str,
                         pages_json: str | Path | None = None) -> dict:
     """M2 结构化护栏：构建导航白名单（在 run_explore 初始化处调用）。
@@ -146,6 +199,9 @@ _PRIORITIES = ("P0", "P1", "P2", "P3")
 # 快照元素上限（防超长页面把上下文打爆）
 _SNAPSHOT_MAX_ELEMENTS = 60
 
+# 被拦截步免费预算上限：累计回退达该值后不再回退（恢复正常消耗），防死循环
+_BLOCKED_FREE_MAX = 10
+
 
 # ============ 浏览器会话接口 ============
 
@@ -158,6 +214,8 @@ class BrowserSession:
         snapshot → (text, registry)     registry: ref → {"role","name","css"}
         try_login(credentials) → "none" | "success" | "failed"
         save_storage_state(path) → 路径（失败返回 ""）
+        error_hint() → str（可选：最近一次导航/点击后的错误页提示；
+            agent 循环以鸭子类型调用，测试替身缺该方法时按无错误处理）
     """
 
     def __init__(self, headless: bool = True):
@@ -179,6 +237,8 @@ class BrowserSession:
                 pass
             raise
         self._registry: dict[str, dict] = {}
+        # 最近一次 goto 的 HTTP 状态码（0 = 未知/异常/未导航）；error_hint 判定用
+        self.last_status = 0
 
     @property
     def url(self) -> str:
@@ -193,14 +253,34 @@ class BrowserSession:
 
     def goto(self, url: str) -> tuple[bool, str]:
         try:
-            self._page.goto(url, timeout=20000, wait_until="domcontentloaded")
+            resp = self._page.goto(url, timeout=20000, wait_until="domcontentloaded")
+            self.last_status = resp.status if resp else 0
+            if resp and resp.status >= 400:
+                # 404/5xx：页面不存在或服务端错误。这里只如实报告失败，
+                # 回退动作由 agent 循环统一处理（自动 browser.back）。
+                return False, f"HTTP {resp.status}（页面不存在或服务端错误）"
             try:
                 self._page.wait_for_load_state("networkidle", timeout=5000)
             except Exception:  # noqa: BLE001  长连接页面 networkidle 超时不致命
                 pass
             return True, "ok"
         except Exception as e:  # noqa: BLE001
+            self.last_status = 0
             return False, f"打开失败：{str(e)[:120]}"
+
+    def error_hint(self) -> str:
+        """最近一次导航/点击后的错误页提示；正常页面返回空串。
+
+        判定优先级：goto 的 HTTP 状态码（≥400）→ 页面标题关键词
+        （404 / not found / 页面不存在 / 服务器错误，大小写不敏感）。
+        """
+        if self.last_status >= 400:
+            return f"HTTP {self.last_status}"
+        title = (self.title or "").lower()
+        for kw in ("404", "not found", "页面不存在", "服务器错误"):
+            if kw in title:
+                return "页面标题疑似错误页"
+        return ""
 
     def back(self) -> tuple[bool, str]:
         try:
@@ -450,6 +530,10 @@ class ExploreMetrics:
     escalations: int = 0                              # 快速判断升级主 LLM 次数
     repeat_blocked: int = 0                           # 震荡指纹硬拒次数
     fast_skipped: int = 0                             # 按路由预测跳过快判的次数
+    nav_blocked: int = 0                              # 导航白名单拦截（编造 URL）次数
+    error_recovered: int = 0                          # 404/错误页自动回退次数
+    budget_denied: int = 0                            # 预算将尽时拒绝非 submit_cases 动作次数
+    blocked_free: int = 0                             # 被拦截步预算回退（免费步）次数
 
     def note_action(self, action: str) -> None:
         self.actions[action] = self.actions.get(action, 0) + 1
@@ -499,6 +583,10 @@ class ExploreMetrics:
             "escalations": self.escalations,
             "repeat_blocked": self.repeat_blocked,
             "fast_skipped": self.fast_skipped,
+            "nav_blocked": self.nav_blocked,
+            "error_recovered": self.error_recovered,
+            "budget_denied": self.budget_denied,
+            "blocked_free": self.blocked_free,
             "fast_ms": self._stat(self.fast_ms),
             "fast_in_chars": self._stat(self.fast_in),
             "fast_out_chars": self._stat(self.fast_out),
@@ -581,6 +669,150 @@ def is_dangerous(text: str) -> str:
         if kw in low:
             return kw
     return ""
+
+
+# ============ 用例路径编造校验（P3）：steps 文本 vs 真实访问 URL 集 ============
+#
+# 探索 Agent 提交的用例 steps 是 LLM 写的自然语言，可能编造页面路径
+# （如「访问 /system/config」而真实页面是 /admin-system）。本节提供：
+#   extract_case_paths —— 从步骤/前置条件文本提取 URL 与 /path 片段
+#   check_case_paths   —— 提取路径与真实访问 path 集合做宽松比对，编造则记 warning
+# 校验结果挂 case["path_warnings"]，随用例留痕，可追溯（下游只读特定 key，
+# 额外 key 会被 scripter._normalize_cases 静默丢弃，无副作用）。
+
+# URL 形态 token：http(s) 开头，排除空白与中英文常用标点（避免吞掉句尾标点）
+_URL_RE = re.compile(
+    r"https?://[^\s，。；、！？：（）()《》「」『』【】\[\]{}<>\"'`|,;]+",
+    re.IGNORECASE)
+# 独立 /path 片段：前一个字符不得是字母/数字/下划线/斜杠（排除日期、版本号、URL 内部段）
+_PATH_RE = re.compile(r"(?<![A-Za-z0-9_/])(/[A-Za-z0-9_\-.%]+(?:/[A-Za-z0-9_\-.%]+)*)")
+# URL token 尾部需要剥掉的标点（防止把句末标点算进地址）
+_URL_TAIL_PUNCT = ".,;:!?'\")]}》」』】、，。；！？…"
+
+
+def _strip_url_tail(token: str) -> str:
+    """剥掉 URL token 尾部粘带的标点（如「https://h/a。」句号）。"""
+    while token and token[-1] in _URL_TAIL_PUNCT:
+        token = token[:-1]
+    return token
+
+
+def _normalize_path_token(token: str) -> str:
+    """提取 token → 可比对的 path 形态；非路径形态返回空串。
+
+    URL：取 path 部分（query/fragment 忽略，hash 路由地址的 path 是 "/"，
+    按 P3 决议忽略 fragment 后合法塌缩为空，不参与校验）。
+    独立片段：剥可能粘带的 query/fragment，去尾斜杠；纯「/」不视为路径。
+    """
+    token = (token or "").strip()
+    if not token:
+        return ""
+    if token.lower().startswith(("http://", "https://")):
+        try:
+            p = urlparse(token)
+        except ValueError:
+            return ""
+        path = (p.path or "").rstrip("/")
+        return path if path else ""
+    path = token.split("#", 1)[0].split("?", 1)[0]
+    path = path.rstrip("./")
+    if len(path) <= 1 or not path.startswith("/"):
+        return ""
+    return path
+
+
+def extract_case_paths(steps: list[str], pre_condition: str = "") -> list[str]:
+    """从步骤文本与前置条件里提取 URL/路径形态 token（保序去重）。
+
+    提取两类形态：`https?://host/path`（取 path 部分）与独立 `/path/path`
+    片段（前后是空白/标点/中文）；纯「/」与日期/版本号类不提取。
+    返回规范化后的 path 列表（去尾斜杠、忽略 query/fragment）。
+    """
+    texts = [str(s) for s in (steps or []) if s]
+    if pre_condition:
+        texts.append(str(pre_condition))
+    found: list[str] = []
+    seen: set[str] = set()
+
+    def _push(path: str) -> None:
+        if path and path not in seen:
+            seen.add(path)
+            found.append(path)
+
+    for text in texts:
+        if not text:
+            continue
+        # 先摘 URL 并从原文中移除，避免其中的路径段被独立片段规则二次提取
+        remainder = text
+        for m in _URL_RE.finditer(text):
+            token = _strip_url_tail(m.group(0))
+            _push(_normalize_path_token(token))
+            if token:
+                remainder = remainder.replace(m.group(0), " ")
+        for m in _PATH_RE.finditer(remainder):
+            _push(_normalize_path_token(m.group(1)))
+    return found
+
+
+def _path_related(p: str, r: str) -> bool:
+    """宽松匹配：相等，或互为前缀段（/store-goods 与 /store-goods/add 相关）。"""
+    if p == r:
+        return True
+    return r.startswith(p + "/") or p.startswith(r + "/")
+
+
+def check_case_paths(case: dict, real_paths: set[str] | None) -> list[str]:
+    """校验用例文本中出现的路径是否在真实访问记录内，返回 warning 文案列表。
+
+    real_paths 为 None/空（无页面事实源，如纯文档任务）→ 返回 []（不校验不标记）。
+    提取自 steps/pre_condition/expected 的每个路径，规范化后与真实集合做宽松
+    比对（互为前缀段即算相关）；完全没有任何前缀/包含关系才判编造。
+    """
+    if not real_paths:
+        return []
+    real_norm: set[str] = set()
+    for rp in real_paths:
+        p = str(rp or "").split("#", 1)[0].rstrip("/")
+        if p:
+            real_norm.add(p)
+    if not real_norm:
+        return []
+    paths: list[str] = []
+    seen: set[str] = set()
+    chunks = (extract_case_paths(list(case.get("steps") or []),
+                                 str(case.get("pre_condition") or "")),
+              extract_case_paths([str(case.get("expected") or "")], ""))
+    for chunk in chunks:
+        for p in chunk:
+            if p not in seen:
+                seen.add(p)
+                paths.append(p)
+    warnings: list[str] = []
+    for p in paths:
+        if not any(_path_related(p, r) for r in real_norm):
+            warnings.append(f"路径 {p} 未在页面探索记录中出现")
+    return warnings
+
+
+def _real_paths_from_nav_keys(seen_nav_keys: set) -> set[str]:
+    """导航 key 集合（_nav_key 四元组）→ 真实 path 集合（用例路径校验事实源）。
+
+    除 path 外，以 "/" 开头的 fragment（hash 路由真实地址，如 /#/user/list）
+    也计入：hash SPA 的「真实路径」活在 fragment 里，漏掉会把用例里的
+    合法 hash 地址误判为编造。入口页 path 也在集合内。
+    """
+    out: set[str] = set()
+    for key in seen_nav_keys:
+        if not isinstance(key, tuple) or len(key) < 4:
+            continue
+        for part in (key[2], key[3]):
+            raw = str(part or "")
+            p = raw.split("#", 1)[0].rstrip("/")
+            if not p and raw in ("", "/"):
+                p = "/"
+            if p:
+                out.add(p)
+    return out
 
 
 def explore_pages_md(entry_url: str, outcome: ExploreOutcome) -> str:
@@ -767,8 +999,12 @@ def generate_explore_plan(entry_url: str, goal: str = "",
     return {"flows": flows, "summary": summary, "details": details}
 
 
-def _build_plan_context(plan: dict | None) -> str:
-    """已确认计划 → 决策 prompt 注入文本（无有效计划返回空串）。"""
+def _build_plan_context(plan: dict | None, auto_login: bool = False) -> str:
+    """已确认计划 → 决策 prompt 注入文本（无有效计划返回空串）。
+
+    auto_login=True（传了账密）：提示「登录」类业务流已被系统自动完成，直接跳过，
+    避免计划中的登录流让 agent 把步数浪费在反复寻找登录页（真实任务 83a80eb0 教训）。
+    """
     if not plan:
         return ""
     flows = normalize_plan_flows(plan.get("flows"))
@@ -781,6 +1017,9 @@ def _build_plan_context(plan: dict | None) -> str:
             lines.append(f"  {j}. {s}")
     lines.append("规则：按业务流顺序探索，每探索完一条业务流立即 submit_cases 提交该流的用例；"
                  "全部业务流完成后 submit_cases(done=true) 结束。")
+    if auto_login:
+        lines.append("系统已用账密自动登录成功，计划中的『登录』类业务流请直接跳过，"
+                     "从后续业务流开始探索。")
     return "\n".join(lines)
 
 
@@ -831,7 +1070,7 @@ next 字段：预测你执行完本步后的下一个动作类型——若仍是
 推理，输出 "main"。
 
 可用工具：
-- browser_navigate {{"url": "..."}} —— 跳转页面（仅允许 {host} 域内）
+- browser_navigate {{"url": "..."}} —— 跳转页面（仅允许 {host} 域内、且必须是快照中出现过的链接地址；SPA/hash 路由站点优先用 browser_click）
 - browser_click {{"ref": "eN"}} —— 点击元素（ref 必须来自最近一次快照）
 - browser_fill {{"fields": [{{"ref": "eN", "value": "..."}}]}} —— 批量填写表单
 - browser_snapshot {{}} —— 获取当前页面可交互元素列表
@@ -845,7 +1084,10 @@ expected（整体预期）、test_data。
 
 探索策略：先 snapshot 了解页面 → 按功能流逐个探索（导航/填表/点击）→ 每探索完一个功能流
 立即 submit_cases 提交该流的用例（可多次提交）→ 所有功能流探索完后 submit_cases(done=true) 结束。
+每完成一个小功能流就立即 submit_cases（done=false，不结束探索）：用例宁粗勿缺、可多次提交，
+不要把步数耗在反复验证已提交过的内容上。
 注意：删除/支付/提交订单/退款/注销/清空类危险操作会被系统拒绝，不要尝试也不要为其提交执行类用例。
+用例 steps 中出现页面路径时，必须使用你实际导航/快照中出现过的真实地址，禁止编造未访问过的路径。
 重要：不要重复执行已经做过的相同动作（同一工具+同样参数做过一次就不要再做）；
 对同一控件的不同测试数据，直接写进 submit_cases 的用例里，而不是反复填表验证；
 已经完成第 {max_steps_hint} 步仍无新发现时，必须尽快 submit_cases 结束。"""
@@ -868,6 +1110,34 @@ def _build_decision_messages(goal: str, entry_url: str, host: str,
     return [
         {"role": "system", "content": _SYSTEM_PROMPT.format(
             url=entry_url, goal=goal, host=host, max_steps_hint=max_steps)},
+        {"role": "user", "content": user[:12000]},
+    ]
+
+
+# 强制交卷 system 指令（预算保底）：只准输出一个 submit_cases JSON。
+# 消息里固定含「预算已耗尽」字样——测试替身据此区分正常决策与强制交卷调用。
+_FORCE_SUBMIT_SYSTEM_PROMPT = """探索预算已耗尽。基于以上历史动作与当前页面观察，立即输出一个 submit_cases JSON：
+{"reason": "一句话理由", "tool": "submit_cases", "args": {"cases": [...], "done": true}}
+把已观察到的功能沉淀为用例（宁粗勿缺）；确实无可测内容才允许 cases 为空数组。
+用例字段：title（动作概括）、module、case_type（正向|异常|边界值|场景组合）、
+priority（P0|P1|P2|P3）、pre_condition、steps（步骤数组）、step_expectations（逐步预期数组）、
+expected（整体预期）、test_data。
+只输出一个 JSON 对象（不要 markdown 围栏、不要任何解释文字）。"""
+
+
+def _build_force_submit_messages(goal: str, entry_url: str, host: str,
+                                 history: list[str], obs: str,
+                                 max_steps: int = 0) -> list[dict]:
+    """预算保底强制交卷上下文：system 只准交卷，user 复用历史+观察组装（截断放宽到 -20）。"""
+    recent = history[-20:]
+    hist_text = "\n".join(recent) if recent else "（暂无历史动作）"
+    user = (f"【探索目标】\n{goal or '（无目标描述）'}\n\n"
+            f"【历史动作与结果】\n{hist_text}\n\n"
+            f"【当前页面观察】\n{obs or '（无页面快照）'}\n\n"
+            f"【预算】探索预算已耗尽（计划 {max_steps} 步）。\n"
+            f"请立即输出 submit_cases 的 JSON，目标站点：{entry_url}（域 {host}）。")
+    return [
+        {"role": "system", "content": _FORCE_SUBMIT_SYSTEM_PROMPT},
         {"role": "user", "content": user[:12000]},
     ]
 
@@ -924,6 +1194,10 @@ def run_explore(entry_url: str, credentials: dict | None = None,
     storage_state = ""
     metrics = ExploreMetrics()
     seen_fp: dict[str, int] = {}
+    # 导航白名单（防编造 URL）：key 用 _nav_key（保留 fragment、忽略 query）。
+    # 初始只含入口页；此后每次快照收编注册表里的 href、每次成功 goto/click
+    # 收编 browser.url（覆盖 SPA router.push 无 href 的场景）。
+    seen_nav_keys: set = {_nav_key(entry_url)}
 
     # ---- M2 结构化护栏：白名单在初始化处构建 ----
     # explore 任务 = 入口同域白名单；out_dir 下若存在 crawler 的 pages.json
@@ -936,7 +1210,10 @@ def run_explore(entry_url: str, credentials: dict | None = None,
             entry_url, pages_json if pages_json and pages_json.is_file() else None)
 
     # ---- M3 计划先行：已确认计划 → 决策上下文注入文本 ----
-    plan_ctx = _build_plan_context(plan)
+    # auto_login：传了账密即提示跳过计划中的「登录」类业务流（构建于实际登录前，
+    # 与登录结果可能存在出入，但有账密基本都会成功，可接受）。
+    plan_ctx = _build_plan_context(
+        plan, auto_login=bool(credentials and credentials.get("password")))
     plan_flows = normalize_plan_flows(plan.get("flows")) if plan else []
 
     # 视图指纹判重（M1，EXPLORE_FINGERPRINT=1 默认开；纯内存，单次任务内）：
@@ -1040,6 +1317,7 @@ def run_explore(entry_url: str, credentials: dict | None = None,
             outcome.details = {"url": entry_url, "login": "none",
                                "steps": steps, "cases_submitted": 0, "stop_reason": "error"}
             return outcome
+        seen_nav_keys.add(_nav_key(browser.url))
 
         if credentials and credentials.get("password"):
             outcome.login = browser.try_login(credentials)
@@ -1050,11 +1328,34 @@ def run_explore(entry_url: str, credentials: dict | None = None,
                       _shot(browser))
             if outcome.login == "success" and shots_dir is not None:
                 storage_state = browser.save_storage_state(str(shots_dir / "storage_state.json"))
+            seen_nav_keys.add(_nav_key(browser.url))
 
         # ---- ReAct 主循环 ----
         step_no = 0
         last_action_key = ""
         repeat_count = 0
+        obs = ""  # 循环外最后一份页面快照（预算保底强制交卷的输入）
+        forced_submit = False  # 预算保底强制提交是否成功产出用例
+        # 预算保底（修复 1）：remaining==5 只提醒一次；remaining<=2 拒绝非 submit 动作
+        budget_warned = False
+        budget_denied_streak = 0  # 连续预算拒绝计数（达 3 直接跳出进强制提交）
+
+        # 被拦截步不消耗预算（修复 2）：parse_error / 震荡硬拒 / navigate 双拒绝
+        # 这三类拦截路径回退步数；免费步累计达 _BLOCKED_FREE_MAX 后恢复正常消耗。
+        blocked_free_warned = False
+
+        def _refund_blocked_step() -> bool:
+            """拦截步预算回退；免费步达上限返回 False（该步恢复正常消耗）。"""
+            nonlocal step_no, blocked_free_warned
+            if metrics.blocked_free >= _BLOCKED_FREE_MAX:
+                return False
+            metrics.blocked_free += 1
+            step_no -= 1
+            if metrics.blocked_free >= _BLOCKED_FREE_MAX and not blocked_free_warned:
+                blocked_free_warned = True
+                history.append("【系统】拦截过多，剩余拦截将正常消耗预算，请立即 submit_cases。")
+            return True
+
         while step_no < max_steps:
             # 预算检查（步数循环条件之外还有 token / 时间两条线）
             if est_tokens >= max_tokens:
@@ -1067,8 +1368,20 @@ def run_explore(entry_url: str, credentials: dict | None = None,
             step_no += 1
             t_step = time.monotonic()
             t_snap = time.monotonic()
+            # 预算保底（修复 1）：剩 5 步时提醒一次立即交卷（布尔标记防重复注入）
+            remaining = max_steps - step_no
+            if remaining == 5 and not budget_warned:
+                budget_warned = True
+                history.append(
+                    "【系统】探索预算即将耗尽（剩 5 步）。立即 submit_cases 提交已探索"
+                    "功能流的用例（done=false 可继续探索，done=true 结束）。")
             obs, registry = browser.snapshot()
             metrics.snapshot_ms.append((time.monotonic() - t_snap) * 1000)
+            # 导航白名单：快照注册表里所有非空 href 收编为合法导航目标
+            for info in registry.values():
+                href = str(info.get("href") or "")
+                if href:
+                    seen_nav_keys.add(_nav_key(href))
             if browser.url not in outcome.page_obs:
                 outcome.page_obs[browser.url] = obs
 
@@ -1183,6 +1496,7 @@ def run_explore(entry_url: str, credentials: dict | None = None,
                     history.append(f"[决策无效] {reason}")
                     metrics.parse_errors += 1
                     metrics.step_ms.append((time.monotonic() - t_step) * 1000)
+                    _refund_blocked_step()  # 拦截步不消耗预算（修复 2）
                     continue
                 if fast is not None:
                     nh = str(plan.get("next") or "").strip().lower()
@@ -1193,14 +1507,37 @@ def run_explore(entry_url: str, credentials: dict | None = None,
             reason = str(plan.get("reason") or "").strip()
             done_flag = bool(plan.get("done") or args.get("done"))
 
+            # ---- 预算保底（修复 1）：remaining<=2 只允许 submit_cases ----
+            # 非交卷动作不执行：该步不消耗预算（步数回退），提示注入 history；
+            # 连续拒绝 3 次后直接跳出循环进入强制提交兜底。
+            if remaining <= 2 and action != "submit_cases":
+                metrics.budget_denied += 1
+                budget_denied_streak += 1
+                _add_step(browser.url, action, args, reason, False,
+                          f"预算将尽（剩 {max(remaining, 0)} 步）：仅允许 submit_cases")
+                history.append(
+                    "【系统】探索预算即将耗尽（剩 "
+                    f"{max(remaining, 0)} 步）。立即 submit_cases 提交已探索功能流的用例"
+                    "（done=false 可继续探索，done=true 结束）。")
+                metrics.step_ms.append((time.monotonic() - t_step) * 1000)
+                if budget_denied_streak >= 3:
+                    outcome.stop_reason = "max_steps"  # 复用既有枚举（前端兼容）
+                    break
+                step_no -= 1  # 被拒步不消耗预算（连续 3 次上限防死循环）
+                continue
+
             # 防重复护栏：连续 3 次完全相同的动作 → 注入收敛警告（模型卡死时兜底）
             action_key = f"{action}|{json.dumps(args, ensure_ascii=False, sort_keys=True)}"
             repeat_count = repeat_count + 1 if action_key == last_action_key else 1
             last_action_key = action_key
             if repeat_count == 3:
                 metrics.repeats += 1
-                history.append("【系统警告】已连续 3 次执行完全相同的动作。"
-                               "请改变探索目标；若功能流已探索充分，立即 submit_cases 提交用例并结束。")
+                warn = ("【系统警告】已连续 3 次执行完全相同的动作。"
+                        "请改变探索目标；若功能流已探索充分，立即 submit_cases 提交用例并结束。")
+                hints = _clickable_hints(registry)
+                if hints:
+                    warn += f"；当前页面可点元素：{hints}（建议 browser_click）"
+                history.append(warn)
 
             # 震荡检测（阶段 0 发现的缺陷修复）：navigate→back→navigate 这类
             # A→B 交替震荡，上面的连续重复护栏抓不到。按 (url, action, args)
@@ -1217,9 +1554,14 @@ def run_explore(entry_url: str, credentials: dict | None = None,
                     metrics.repeat_blocked += 1
                     _add_step(browser.url, action, args, reason, False,
                               f"震荡拦截（同页面同动作已执行 {fp_n - 1} 次无新进展）")
-                    history.append(f"[{action}] → 已拦截：同页面重复 {fp_n - 1} 次无新进展，"
-                                   "禁止再执行相同动作；请立即 submit_cases 或探索其他区域")
+                    block_msg = (f"[{action}] → 已拦截：同页面重复 {fp_n - 1} 次无新进展，"
+                                 "禁止再执行相同动作；请立即 submit_cases 或探索其他区域")
+                    hints = _clickable_hints(registry)
+                    if hints:
+                        block_msg += f"；当前页面可点元素：{hints}（建议 browser_click）"
+                    history.append(block_msg)
                     metrics.step_ms.append((time.monotonic() - t_step) * 1000)
+                    _refund_blocked_step()  # 拦截步不消耗预算（修复 2）
                     continue
 
             # ---- 工具分发（护栏内执行） ----
@@ -1229,11 +1571,49 @@ def run_explore(entry_url: str, credentials: dict | None = None,
                 if not allowed:
                     _add_step(browser.url, action, args, reason, False, deny)
                     history.append(f"[{action}] {url} → {deny}（请继续探索 {entry_host or entry_scheme} 域内页面）")
+                    _refund_blocked_step()  # 导航双拒绝之一：白名单裁决拦截（修复 2）
+                elif _nav_key(url) not in seen_nav_keys:
+                    # 导航白名单（防编造 URL）：仅放行快照链接/已访问地址中出现过的目标。
+                    # hash 路由 SPA 的路径式 URL 必拦（真实案例：/erp/user/login vs /#/login）。
+                    metrics.nav_blocked += 1
+                    deny = ("已拒绝：该 URL 未在页面快照链接中出现过（疑似编造），"
+                            "请改用 browser_click 点击快照中的 [eN] link 元素导航")
+                    hints = _clickable_hints(registry)
+                    if hints:
+                        deny += f"；当前页面可点元素：{hints}（建议 browser_click）"
+                    _add_step(browser.url, action, args, reason, False, deny)
+                    history.append(f"[{action}] {url} → {deny}")
+                    _refund_blocked_step()  # 导航双拒绝之二：编造 URL 白名单拒绝（修复 2）
                 else:
                     ok, msg = browser.goto(url)
-                    shot = _shot(browser)
-                    _add_step(browser.url, action, args, reason, ok, msg, shot)
-                    history.append(f"[{action}] {url} → {'ok' if ok else msg}")
+                    if ok:
+                        seen_nav_keys.add(_nav_key(browser.url))
+                    hint = _safe_error_hint(browser) if ok else ""
+                    if not ok or hint:
+                        # 404/错误页自动回退：不在错误页上继续快照漫游
+                        back_done = False
+                        back_fn = getattr(browser, "back", None)
+                        if callable(back_fn):
+                            try:
+                                back_ok, _ = back_fn()
+                                back_done = bool(back_ok)
+                            except Exception:  # noqa: BLE001  back 失败不影响记录
+                                back_done = False
+                        metrics.error_recovered += 1
+                        hint = hint or (msg if not ok else "页面异常")
+                        back_note = "，已自动返回上一页" if back_done else ""
+                        step_msg = (f"页面异常（{hint}）{back_note}" if ok
+                                    else f"{msg}{back_note}")
+                        shot = _shot(browser)
+                        _add_step(browser.url, action, args, reason, False, step_msg, shot)
+                        history.append(
+                            f"[{action}] {url} → {step_msg}\n"
+                            f"【系统】目标页面不存在（{hint}）{back_note}。"
+                            "请勿编造 URL：hash 路由站点请用 browser_click 点击快照中的链接元素导航。")
+                    else:
+                        shot = _shot(browser)
+                        _add_step(browser.url, action, args, reason, ok, msg, shot)
+                        history.append(f"[{action}] {url} → {'ok' if ok else msg}")
 
             elif action == "browser_click":
                 ref = str(args.get("ref") or "")
@@ -1263,13 +1643,36 @@ def run_explore(entry_url: str, credentials: dict | None = None,
                                 f"[{action}] {ref}({info.get('name')}) → {href_blocked}")
                         else:
                             ok, msg = browser.click(ref)
-                            shot = _shot(browser)
-                            _add_step(browser.url, action, args, reason, ok, msg, shot)
-                            history.append(f"[{action}] {ref}({info.get('name')}) → {'ok' if ok else msg}")
-                            # M1：点击 tab/菜单入口成功 → 记入当前视图已触发集合
-                            if fp_enabled and current_view is not None and ok \
-                                    and str(info.get("role") or "") in _TRIGGER_ROLES:
-                                current_view["clicked"].add(str(info.get("name") or ""))
+                            hint = _safe_error_hint(browser) if ok else ""
+                            if ok and hint:
+                                # 点击落入 404/错误页 → 自动回退（不算成功触发 tab，M1 不记账）
+                                back_done = False
+                                back_fn = getattr(browser, "back", None)
+                                if callable(back_fn):
+                                    try:
+                                        back_ok, _ = back_fn()
+                                        back_done = bool(back_ok)
+                                    except Exception:  # noqa: BLE001
+                                        back_done = False
+                                metrics.error_recovered += 1
+                                back_note = "，已自动返回上一页" if back_done else ""
+                                shot = _shot(browser)
+                                step_msg = f"点击后进入错误页（{hint}）{back_note}"
+                                _add_step(browser.url, action, args, reason, False, step_msg, shot)
+                                history.append(
+                                    f"[{action}] {ref}({info.get('name')}) → {step_msg}\n"
+                                    f"【系统】目标页面不存在（{hint}）{back_note}。"
+                                    "请勿编造 URL：hash 路由站点请用 browser_click 点击快照中的链接元素导航。")
+                            else:
+                                shot = _shot(browser)
+                                _add_step(browser.url, action, args, reason, ok, msg, shot)
+                                history.append(f"[{action}] {ref}({info.get('name')}) → {'ok' if ok else msg}")
+                                if ok:
+                                    seen_nav_keys.add(_nav_key(browser.url))
+                                # M1：点击 tab/菜单入口成功 → 记入当前视图已触发集合
+                                if fp_enabled and current_view is not None and ok \
+                                        and str(info.get("role") or "") in _TRIGGER_ROLES:
+                                    current_view["clicked"].add(str(info.get("name") or ""))
 
             elif action == "browser_fill":
                 fields = args.get("fields")
@@ -1310,6 +1713,13 @@ def run_explore(entry_url: str, credentials: dict | None = None,
             elif action == "submit_cases":
                 cases_raw = args.get("cases") if isinstance(args.get("cases"), list) else []
                 normalized = [c for c in (_normalize_case(x) for x in cases_raw) if c]
+                # P3 用例路径编造校验：以截至当前的真实访问 path 集为事实源，
+                # 编造路径挂 case["path_warnings"]（可追溯标记，不影响用例有效性）
+                real_paths = _real_paths_from_nav_keys(seen_nav_keys)
+                for c in normalized:
+                    pw = check_case_paths(c, real_paths)
+                    if pw:
+                        c["path_warnings"] = pw
                 outcome.cases.extend(normalized)
                 shot = _shot(browser)
                 _add_step(browser.url, action,
@@ -1336,6 +1746,37 @@ def run_explore(entry_url: str, credentials: dict | None = None,
         else:
             outcome.stop_reason = "max_steps"
 
+        # ---- 预算保底（修复 1）：主循环正常结束（max_steps 耗尽 / 预算拒绝跳出）
+        # 且 0 用例 → 追加一次「只准交卷」的 LLM 调用，把已探索功能沉淀为用例。
+        # done / error 收敛不走此路径；llm_client 在函数开头已保证非 None。
+        if outcome.stop_reason == "max_steps" and not outcome.cases:
+            try:
+                fs_messages = _build_force_submit_messages(
+                    goal, entry_url, entry_host or entry_scheme,
+                    history, obs, max_steps)
+                fs_raw = llm_client.chat(fs_messages, temperature=0.2, max_tokens=2048)
+                fs_plan = parse_decision(fs_raw)
+                if str(fs_plan.get("tool") or "").strip() == "submit_cases":
+                    fs_args = fs_plan.get("args") if isinstance(fs_plan.get("args"), dict) else {}
+                    fs_raw_cases = fs_args.get("cases") if isinstance(fs_args.get("cases"), list) else []
+                    fs_cases = [c for c in (_normalize_case(x) for x in fs_raw_cases) if c]
+                    # 预算保底强制提交的用例同样过路径编造校验（与正常提交同规则）
+                    fs_real_paths = _real_paths_from_nav_keys(seen_nav_keys)
+                    for c in fs_cases:
+                        pw = check_case_paths(c, fs_real_paths)
+                        if pw:
+                            c["path_warnings"] = pw
+                    outcome.cases.extend(fs_cases)
+                    forced_submit = bool(fs_cases)
+                    _add_step(browser.url, "submit_cases", {"count": len(fs_cases)},
+                              "预算耗尽强制提交", True,
+                              f"预算耗尽强制提交 {len(fs_cases)} 条")
+                    history.append(f"[submit_cases] 预算耗尽强制提交 {len(fs_cases)} 条用例")
+            except Exception as e:  # noqa: BLE001  强制提交失败只记失败，不崩
+                logger.info("预算保底强制提交失败：%s", str(e)[:120])
+                _add_step(browser.url, "submit_cases", {}, "预算耗尽强制提交", False,
+                          f"强制提交调用/解析失败：{str(e)[:80]}")
+
         # 循环因 break 跳出但未达 submit_cases done 时，stop_reason 已在循环内赋值；
         # 若 while 条件自然耗尽（step_no == max_steps 且无 break），while-else 已兜底。
     finally:
@@ -1361,6 +1802,8 @@ def run_explore(entry_url: str, credentials: dict | None = None,
         "views_seen": len(visited),
         # M3 计划先行：本次探索消费的计划（未启用计划时为空数组）
         "plan_flows": [f["name"] for f in plan_flows],
+        # 预算保底：强制提交兜底是否成功产出用例
+        "forced_submit": forced_submit,
     }
     return outcome
 

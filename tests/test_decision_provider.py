@@ -119,7 +119,8 @@ class FakePlainLLM:
 def _demo_pages():
     return {
         ENTRY: FakePage(ENTRY, "首页", [
-            {"ref": "e1", "role": "link", "name": "商品管理"},
+            # href 供导航白名单收编（防编造 URL 护栏只放行快照中见过的链接地址）
+            {"ref": "e1", "role": "link", "name": "商品管理", "href": FORM},
         ], links={"商品管理": FORM}),
         FORM: FakePage(FORM, "商品表单", [
             {"ref": "e1", "role": "textbox", "name": "商品名称"},
@@ -238,6 +239,9 @@ def test_oscillation_blocked_after_second_repeat(tmp_path):
     """复现阶段0基线的真实震荡：反复 navigate 到打不开的页面（404），
     同一指纹第 2 次警告、第 3 次硬拒，不再白烧步数。"""
     dead = "https://demo.test/goods/new/add"   # 不存在的页面 → goto 失败
+    pages = _demo_pages()
+    # dead 必须先在快照链接中出现过（导航白名单），否则第一步就会被「编造 URL」拦截
+    pages[ENTRY].elements.append({"ref": "e2", "role": "link", "name": "新增入口", "href": dead})
     decisions = [
         {"reason": "进新增页", "tool": "browser_navigate", "args": {"url": dead}},
         {"reason": "再试新增页", "tool": "browser_navigate", "args": {"url": dead}},
@@ -246,7 +250,7 @@ def test_oscillation_blocked_after_second_repeat(tmp_path):
     ]
     llm = FakePlainLLM(decisions)
     outcome = run_explore(ENTRY, out_dir=str(tmp_path), llm_client=llm, goal="探索",
-                          browser_factory=lambda: FakeBrowser(_demo_pages(), ENTRY))
+                          browser_factory=lambda: FakeBrowser(pages, ENTRY))
     m = outcome.details["metrics"]
     assert m["repeat_blocked"] == 1
     blocked = [s for s in outcome.steps if "震荡拦截" in s.get("result", "")]
@@ -259,6 +263,8 @@ def test_oscillation_fingerprint_differs_by_args(tmp_path):
     other = "https://demo.test/orders"
     pages = _demo_pages()
     pages[other] = FakePage(other, "订单页", [{"ref": "e1", "role": "button", "name": "刷新"}])
+    # other 也要在快照链接中出现过（导航白名单），否则第一步就会被拦截
+    pages[ENTRY].elements.append({"ref": "e2", "role": "link", "name": "订单入口", "href": other})
     decisions = [
         {"reason": "去表单页", "tool": "browser_navigate", "args": {"url": FORM}},
         {"reason": "去订单页", "tool": "browser_navigate", "args": {"url": other}},

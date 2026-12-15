@@ -24,7 +24,7 @@ from urllib.parse import urlparse
 
 from fastapi import APIRouter, Form, Depends, HTTPException
 from fastapi.responses import FileResponse
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user
@@ -33,12 +33,14 @@ from app.core import exec_queue
 from app.core.config import OUTPUT_DIR
 from app.core.db import get_db
 from app.models.automation import ExecutionRun, TestTarget, encrypt_credential
+from app.models.category import Category
 from app.models.user import User
 from app.schemas.automation import (
     ExecutionDetail,
     ExecutionReport,
     ExecutionRunOut,
     TargetOut,
+    TargetUpdate,
 )
 
 router = APIRouter()
@@ -113,11 +115,41 @@ def get_target(target_id: str, db: Session = Depends(get_db),
     return _to_out(_own_target(db, target_id, user))
 
 
+@router.patch("/targets/{target_id}", response_model=TargetOut)
+def update_target(target_id: str, body: TargetUpdate, db: Session = Depends(get_db),
+                  user: User = Depends(get_current_user)):
+    """重命名 / 修改站点地址（权限同 GET/DELETE：本人或 admin）。
+
+    - name 去首尾空白后不能为空，最长 255；
+    - base_url 走 _validate_base_url 规范化（仅改地址，不动登录凭据）；
+    - 两个字段都缺省 → 400，避免静默成功。
+    """
+    t = _own_target(db, target_id, user)
+    if body.name is None and body.base_url is None:
+        raise HTTPException(status_code=400, detail="请提供要修改的 name 或 base_url")
+    if body.name is not None:
+        name = body.name.strip()
+        if not name:
+            raise HTTPException(status_code=400, detail="站点名称不能为空")
+        t.name = name[:255]
+    if body.base_url is not None:
+        t.base_url = _validate_base_url(body.base_url)
+    db.commit()
+    db.refresh(t)
+    return _to_out(t)
+
+
 @router.delete("/targets/{target_id}")
 def delete_target(target_id: str, db: Session = Depends(get_db),
                   user: User = Depends(get_current_user)):
-    """删除被测系统（引用它的历史任务不受影响，Task.target_id 仅作溯源）。"""
+    """删除被测系统（引用它的历史任务不受影响，Task.target_id 仅作溯源）。
+
+    分类兜底（方案 A+C）：名下分类 target_id 置 NULL，升级为普通分类
+    （parent_id 层级不动，页面自动节点也一并转普通，用户可自行删除）。
+    """
     t = _own_target(db, target_id, user)
+    db.execute(
+        update(Category).where(Category.target_id == target_id).values(target_id=None))
     db.delete(t)
     db.commit()
     return {"ok": True, "deleted_target_id": target_id}
@@ -211,6 +243,71 @@ def run_auto(task_id: str, db: Session = Depends(get_db),
     exec_queue.start_workers()  # 懒启动（幂等）：首次触发时建 worker 池 + 启动恢复
     exec_queue.enqueue(run.id)
     return {"run_id": run.id, "status": "pending"}
+
+
+@router.post("/tasks/{task_id}/regen-auto")
+def regen_auto(task_id: str, db: Session = Depends(get_db),
+               user: User = Depends(get_current_user)):
+    """V5.16 重新生成自动化脚本：cases_json + 页面结构摘要 → 重跑 scripter。
+
+    - 旧脚本由 scripter 落盘前自动清理（test_cases_*.py + report.json），
+      URL / 元素文案 / 接口路径三重守卫全量生效
+    - 有 pending/running 执行 → 409（避免边跑边覆盖脚本文件）
+    - pages_md 事实源优先级：explore/pages.md（V5.16 探索落盘）
+      > crawler 的 uploads 摘要 md > 空串（空时仍有提示词硬约束兜底）
+    - 同步执行（10~30s 量级），LLM 不可用 → 400
+    """
+    task = _own_task(db, task_id, user)
+
+    cases = _parse_cases(task.cases_json)
+    if not cases:
+        raise HTTPException(status_code=400, detail="任务暂无用例，无法生成脚本")
+
+    active = db.execute(
+        select(ExecutionRun).where(
+            ExecutionRun.task_id == task_id,
+            ExecutionRun.status.in_(("pending", "running")),
+        )
+    ).scalars().first()
+    if active:
+        raise HTTPException(status_code=409,
+                            detail="该任务已有执行正在进行中，请等待完成后再重新生成脚本")
+
+    out_dir = _task_out_dir(db, task)
+
+    pages_md = ""
+    explore_md = out_dir / "explore" / "pages.md"
+    if explore_md.is_file():
+        pages_md = explore_md.read_text(encoding="utf-8")
+    else:
+        # crawler 任务：engine 抓取步骤落盘的 uploads/{data_dir}/{task_id}.pages.md
+        from app.core.config import UPLOAD_DIR
+        crawler_md = UPLOAD_DIR / task.user_data_dir(db) / f"{task.id}.pages.md"
+        if crawler_md.is_file():
+            pages_md = crawler_md.read_text(encoding="utf-8")
+
+    # 函数内延迟 import（对齐 prompt_service 教训：避免 import 链上的循环依赖）
+    from app.workflow.agents import scripter_agent
+    try:
+        auto_dir, summary, details_json = scripter_agent.run_scripter(
+            pages_md, cases, str(out_dir))
+    except RuntimeError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    details = {}
+    try:
+        details = json.loads(details_json)
+    except (ValueError, TypeError):
+        details = {}
+    return {
+        "task_id": task.id,
+        "auto_dir": auto_dir,
+        "summary": summary,
+        "files": len(details.get("files") or []),
+        "errors": len(details.get("errors") or []),
+        "cases": len(cases),
+        "pages_guarded": bool(pages_md.strip()),
+    }
 
 
 @router.get("/tasks/{task_id}/executions", response_model=list[ExecutionRunOut])

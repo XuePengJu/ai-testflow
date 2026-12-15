@@ -11,6 +11,7 @@
 import ast
 import json
 import logging
+import re
 import subprocess
 import sys
 import time
@@ -90,6 +91,14 @@ def _load_pages_summary(task_dir: Path) -> str:
     crawler 落盘的当时页面快照，供 LLM 对照判断选择器是否因页面改版失效）。"""
     pages_file = task_dir / "pages.json"
     if not pages_file.is_file():
+        # V5.16.2：探索任务没有 pages.json（crawler 产物）→ 回落 explore/pages.md
+        # （真实故障：探索任务自愈无事实源，LLM 编造 xpath 选择器越修越坏）
+        explore_md = task_dir / "explore" / "pages.md"
+        if explore_md.is_file():
+            try:
+                return explore_md.read_text(encoding="utf-8")
+            except OSError:
+                pass
         return "（无页面结构快照）"
     try:
         pages = json.loads(pages_file.read_text(encoding="utf-8"))
@@ -104,7 +113,7 @@ def _load_pages_summary(task_dir: Path) -> str:
         head = f"页面：{p.get('title') or '(无标题)'}  URL：{p.get('url', '')}"
         forms = p.get("forms") or []
         fields_txt = "; ".join(
-            f.name for f_desc in forms for f in (f_desc.get("fields") or [])
+            f.get("name") for f_desc in forms for f in (f_desc.get("fields") or [])
             if isinstance(f_desc, dict) and isinstance(f, dict) and f.get("name")
         ) if forms else ""
         parts = [head]
@@ -253,9 +262,14 @@ def _rerun_failed(task_dir: Path, env: dict[str, str], node_ids: list[str],
 # ============ 单轮过程 ============
 
 def _backup_file(auto_path: Path, round_no: int, filename: str) -> None:
-    """修复前旧文件备份到 auto/heal_backup/round{n}/。"""
+    """修复前旧文件备份到任务目录 heal_backup/round{n}/（auto 外）。
+
+    V5.14.7：原备份在 auto/heal_backup/ 下，pytest 递归收集时与 auto/test_cases_*.py
+    同名冲突（无 __init__.py 按 basename 导入）→ 收集期「import file mismatch」
+    整轮退出码 2（真实故障 run @2026-09-30 20:18）。备份必须放 auto 之外。
+    """
     src = auto_path / filename
-    dst_dir = auto_path / "heal_backup" / f"round{round_no}"
+    dst_dir = auto_path.parent / "heal_backup" / f"round{round_no}"
     dst_dir.mkdir(parents=True, exist_ok=True)
     (dst_dir / filename).write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
 
@@ -288,6 +302,21 @@ def _log_of(run) -> list:
 
 
 # ============ 主入口 ============
+
+def _ensure_file_prelude(content: str) -> str:
+    """自愈修复稿兜底：LLM 重写整文件时有时会丢文件头（V5.16.1 真实故障：
+    test_cases_0.py 被重写后 BASE_URL 未定义，整文件 NameError 全数失败）。
+    按代码实际引用补齐缺失的 import 与 BASE_URL 定义，幂等可重复调用。"""
+    if "BASE_URL" in content and re.search(r"^BASE_URL\s*=", content, re.M) is None:
+        content = ('import os\n\n'
+                   'BASE_URL = os.environ.get("AITF_BASE_URL", "http://localhost:3000")\n'
+                   + content)
+    if "expect(" in content and "from playwright.sync_api import expect" not in content:
+        content = "from playwright.sync_api import expect\n" + content
+    if re.search(r"\bpytest\.", content) and re.search(r"^import pytest", content, re.M) is None:
+        content = "import pytest\n" + content
+    return content
+
 
 def heal(run, failed_items: list[dict], auto_dir: Path, llm_client,
          context: dict | None = None) -> HealResult:
@@ -328,7 +357,8 @@ def heal(run, failed_items: list[dict], auto_dir: Path, llm_client,
                 break
             # 1. 取证
             suspects = _gather_suspects(auto_path, pending)
-            prompt = _build_prompt(suspects, _load_pages_summary(task_dir))
+            pages_summary = _load_pages_summary(task_dir)
+            prompt = _build_prompt(suspects, pages_summary)
             # 2. 诊断
             try:
                 diag = _diagnose(llm_client, prompt, script_files)
@@ -368,7 +398,7 @@ def heal(run, failed_items: list[dict], auto_dir: Path, llm_client,
 
             # 4. 修复：ast 校验 + 断言保护 → 备份 → 覆盖写回
             filename = diag["fixed_file"]
-            new_content = str(diag.get("fixed_content") or "")
+            new_content = _ensure_file_prelude(str(diag.get("fixed_content") or ""))
             target_file = auto_path / filename
             old_src = target_file.read_text(encoding="utf-8")
             try:
@@ -384,6 +414,19 @@ def heal(run, failed_items: list[dict], auto_dir: Path, llm_client,
                 result.log.append(entry)
                 _persist_round(run, run_db, entry)
                 logger.warning("第 %d 轮修复被拒：LLM 试图修改/删除断言 (%s)", round_no, filename)
+                continue
+
+            # V5.16.2 定位器 lint：Page 级 API / text= xpath= 选择器 / 编造下拉选项 → 拒绝写回
+            # （真实故障：自愈稿用 page.fill("text=…") 与编造 xpath，把脚本越修越坏）
+            from app.workflow.agents.scripter_agent import _lint_locators
+            lint_err = _lint_locators(new_content, pages_summary)
+            if lint_err:
+                entry["rerun_outcome"] = "rejected_locator_lint"
+                entry["diagnosis"]["lint"] = lint_err
+                result.log.append(entry)
+                _persist_round(run, run_db, entry)
+                logger.warning("第 %d 轮修复被拒：定位器 lint 未通过 (%s)：%s",
+                               round_no, filename, lint_err)
                 continue
 
             _backup_file(auto_path, round_no, filename)

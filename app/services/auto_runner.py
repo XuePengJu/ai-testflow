@@ -12,7 +12,9 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
+from collections import deque
 from pathlib import Path
 
 from app.core import config
@@ -26,7 +28,18 @@ logger = logging.getLogger("auto_runner")
 # pytest 进程退出码含义：0=全过 1=有用例失败（含收集错误报告）；其余=进程级异常
 _PY_OK_RETURNCODES = (0, 1)
 # error 字段最长保留字符数（stderr / longrepr 截断，防止极端 traceback 撑爆 Text 列）
-_ERROR_MAX = 4000
+_ERROR_MAX = 800   # 单条用例 error 截断（V5.14.6 从 4000 下调：32 条 × 4000 字 ≈ 128KB 直接撑爆 report_json TEXT 列；800 字足够定位问题）
+
+# pytest -v 逐行进度解析：`auto/test_cases_0.py::test_tc_001 标题 PASSED [  3%]`
+_PROGRESS_RE = re.compile(
+    r"(?P<node>\S+::test_[A-Za-z0-9_]+).*?\b"
+    r"(?P<outcome>PASSED|FAILED|ERROR|SKIPPED|XFAIL)\b")
+# stdout 终态 → 契约 outcome 归类（ERROR 视为失败，XFAIL 视为跳过）
+_OUTCOME_MAP = {"PASSED": "passed", "FAILED": "failed", "ERROR": "failed",
+                "SKIPPED": "skipped", "XFAIL": "skipped"}
+# 单用例平均耗时系数（秒）：自适应超时 = max(基础超时, 系数×用例数)，再夹上限
+_TIMEOUT_PER_CASE = 90
+_TIMEOUT_CAP = 1800
 
 # M4 自愈：API 侧登记 auto_heal=False 的 run（显式关闭自愈场景）。
 # 进程重启后集合丢失 → 回退默认开启，仅影响显式关闭的那一次执行。
@@ -284,22 +297,114 @@ def _parse_report(report_path: Path, mapping: dict[str, str],
     }
 
 
+def _parse_progress_line(line: str) -> tuple[str, str] | None:
+    """解析 pytest -v 进度行 → (相对 node_id, 原始终态)；非终态行返回 None。"""
+    m = _PROGRESS_RE.search(line or "")
+    if not m:
+        return None
+    return _node_relative(m.group("node")), m.group("outcome")
+
+
+def _effective_timeout(total: int) -> float:
+    """自适应超时（修复 4）：max(基础超时, 90s×用例数)，上限 1800s。
+
+    AUTO_EXEC_TIMEOUT 语义为「基础超时」：小批量维持原值，大批量按用例数放宽，
+    避免 28 条 × 慢用例撞 600s 全局上限（真实故障 run 2d6c38e04950）。
+    """
+    return float(min(max(config.AUTO_EXEC_TIMEOUT, _TIMEOUT_PER_CASE * max(total, 0)),
+                     _TIMEOUT_CAP))
+
+
+def _build_partial_report(results: dict[str, str], mapping: dict[str, str],
+                          task_cases: list[dict], base_url: str,
+                          duration_ms: int) -> dict:
+    """超时/崩溃兜底报告：stdout 解析到的用例按实况归类，其余一律 skipped 落账。
+
+    结构对齐 _parse_report 的输出（summary/cases/environment），保证前端报告视图
+    可直接呈现「哪些过了、哪些失败、哪些没跑完」。
+    """
+    cases: list[dict] = []
+    counts = {"passed": 0, "failed": 0, "skipped": 0}
+    for node, raw_outcome in results.items():
+        outcome = _OUTCOME_MAP.get(raw_outcome, "skipped")
+        func = _node_func(node)
+        case_id = mapping.get(func, "")
+        cases.append({
+            "case_id": case_id or func,
+            "node_id": _node_relative(node),
+            "title": _case_title(task_cases, case_id) if case_id else func,
+            "outcome": outcome,
+            "duration_ms": 0,
+            "error": "进程被终止，结果为终止前的最后状态" if outcome == "failed" else None,
+            "screenshot": None,
+        })
+        counts[outcome] += 1
+
+    # 未在 stdout 出现的用例 → skipped（执行超时未跑完）
+    reported_ids = {c["case_id"] for c in cases}
+    for tc in task_cases:
+        tc_id = (tc.get("case_id") or "").strip()
+        if tc_id and tc_id not in reported_ids:
+            cases.append({
+                "case_id": tc_id,
+                "node_id": "",
+                "title": _case_title(task_cases, tc_id),
+                "outcome": "skipped",
+                "duration_ms": 0,
+                "error": "执行超时未跑完",
+                "screenshot": None,
+            })
+            counts["skipped"] += 1
+
+    return {
+        "summary": {
+            "total": len(cases),
+            "passed": counts["passed"],
+            "failed": counts["failed"],
+            "skipped": counts["skipped"],
+            "duration_ms": max(1, int(duration_ms)),
+        },
+        "cases": cases,
+        "environment": {"browser": "chromium", "base_url": base_url},
+    }
+
+
 def _finish(db, run: ExecutionRun, *, status: str, error: str | None = None,
-            report: dict | None = None) -> None:
-    """统一落终态（幂等：已终态不再改）。"""
+            report: dict | None = None, progress: int | None = None) -> None:
+    """统一落终态（幂等：已终态不再改）。
+
+    progress：部分报告场景传「实际已完成数」，避免 _finish 用 summary.total
+    把进度顶成满格（超时只跑了 5/28 时前端应看到 5/28）。
+    """
     run.status = status
     run.error = (error or None)
     run.finished_at = utcnow()
     if report is not None:
         s = report["summary"]
-        run.progress = s["total"]
+        run.progress = progress if progress is not None else s["total"]
         run.total = s["total"]
         run.passed = s["passed"]
         run.failed = s["failed"]
         run.skipped = s["skipped"]
         run.duration_ms = s["duration_ms"]
         run.report_json = json.dumps(report, ensure_ascii=False)
-    db.commit()
+    try:
+        db.commit()
+    except Exception:  # noqa: BLE001  失败事务态先回滚再提交一次（防 run 卡 running）
+        db.rollback()
+        run.status = status
+        run.error = (error or None)
+        run.finished_at = utcnow()
+        if report is not None:
+            s = report["summary"]
+            run.progress = progress if progress is not None else s["total"]
+            run.total = s["total"]
+            run.passed = s["passed"]
+            run.failed = s["failed"]
+            run.skipped = s["skipped"]
+            run.duration_ms = s["duration_ms"]
+            run.report_json = json.dumps(report, ensure_ascii=False)
+        db.commit()
 
 
 def run_execution(run_id: str) -> None:
@@ -348,28 +453,112 @@ def run_execution(run_id: str) -> None:
 
         (auto_path / "shots").mkdir(parents=True, exist_ok=True)
         env = _build_env(task_dir, auto_path, target)
+        timeout_s = _effective_timeout(total)
         cmd = [
             sys.executable, "-m", "pytest", "auto/",
+            "-v",  # 逐行进度：stdout 实时解析用例终态（超时也能保留部分结果）
             "--json-report", "--json-report-file=auto/report.json",
             "--browser=chromium",
+            # 快速失败：单用例 45s 硬顶（thread 方法超时打印各线程栈后终止进程）
+            "--timeout=45", "--timeout-method=thread",
         ]
         t0 = time.time()
+
+        prog = {"done": 0, "passed": 0, "failed": 0, "skipped": 0}
+        results: dict[str, str] = {}  # 相对 node_id → 原始终态（首个终态为准）
+        stdout_tail: deque[str] = deque(maxlen=60)  # 原始 stdout 尾部（崩溃诊断用：收集错误在 stdout 不在 stderr）
+
+        def _update_progress() -> None:
+            """worker 线程内用现有 session 实时落进度（量小，每条终态都 commit）。"""
+            run.progress = min(prog["done"], total)
+            run.passed = prog["passed"]
+            run.failed = prog["failed"]
+            run.skipped = prog["skipped"]
+            db.commit()
+
+        proc = None
+        timed_out = False
+        returncode = -1
+        stderr_text = ""
         try:
-            proc = subprocess.run(
+            proc = subprocess.Popen(
                 cmd, cwd=str(task_dir), env=env, shell=False,
-                capture_output=True, text=True, timeout=config.AUTO_EXEC_TIMEOUT,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
             )
-            returncode, stderr = proc.returncode, (proc.stderr or "")
-        except subprocess.TimeoutExpired:
+        except OSError as e:
+            _finish(db, run, status="failed", error=f"pytest 进程启动失败: {e}")
+            return
+
+        # stderr 单独线程收集（防管道写满死锁），进程级崩溃分支依赖其尾部
+        stderr_chunks: list[str] = []
+        stderr_thread = threading.Thread(
+            target=lambda: stderr_chunks.append(proc.stderr.read()), daemon=True)
+        stderr_thread.start()
+
+        # 超时哨兵：到点 kill 子进程 → stdout 迭代自然结束 → 走部分报告兜底
+        state = {"killed": False}
+
+        def _on_timeout() -> None:
+            state["killed"] = True
+            try:
+                proc.kill()
+            except Exception:  # noqa: BLE001  进程已退出等场景忽略
+                pass
+
+        timer = threading.Timer(timeout_s, _on_timeout)
+        timer.daemon = True
+        timer.start()
+        try:
+            for line in proc.stdout:
+                stdout_tail.append(line)
+                parsed = _parse_progress_line(line)
+                if parsed is None:
+                    continue
+                node, outcome = parsed
+                if node in results:
+                    continue  # 参数化重复行 / 重跑行：首个终态为准
+                results[node] = outcome
+                key = _OUTCOME_MAP.get(outcome, "skipped")
+                prog[key] += 1
+                prog["done"] += 1
+                _update_progress()
+            returncode = proc.wait()
+        finally:
+            timer.cancel()
+        timed_out = state["killed"]
+        stderr_thread.join(timeout=5)
+        stderr_text = stderr_chunks[0] if stderr_chunks else ""
+
+        base_url = (target.base_url or "") if target else ""
+
+        if timed_out:
+            # 超时兜底：stdout 已解析的用例保留实况，其余按 skipped 落账 → 部分报告
+            elapsed = (max(0.0, (utcnow() - run.started_at).total_seconds())
+                       if run.started_at else time.time() - t0)
+            partial = _build_partial_report(results, mapping, task_cases,
+                                            base_url, int(round(elapsed * 1000)))
+            logger.warning("执行超时: run=%s 已完成 %d/%d，保留部分结果", run_id, prog["done"], total)
             _finish(db, run, status="failed",
-                    error=f"执行超时（>{config.AUTO_EXEC_TIMEOUT}s），进程已被终止")
+                    error=f"执行超时（>{int(timeout_s)}s），已保留部分结果",
+                    report=partial, progress=min(prog["done"], total))
             return
 
         report_path = auto_path / "report.json"
         if returncode not in _PY_OK_RETURNCODES or not report_path.is_file():
             # 进程级崩溃：使用错误 / 内部错误 / 未收集到任何用例 / 报告缺失
-            detail = stderr.strip()[-_ERROR_MAX:] or f"pytest 退出码 {returncode}"
+            # stderr 为空时回落 stdout 尾部——收集期错误（import mismatch 等）在 stdout
+            detail = (stderr_text.strip() or "".join(stdout_tail).strip())[-_ERROR_MAX:] \
+                or f"pytest 退出码 {returncode}"
             hint = "（未收集到任何测试用例，请检查脚本）" if returncode == 5 else ""
+            if results:
+                # 报告缺失但有 stdout 解析结果：同样构造部分报告兜底（不丢已跑用例）
+                elapsed = (max(0.0, (utcnow() - run.started_at).total_seconds())
+                           if run.started_at else time.time() - t0)
+                partial = _build_partial_report(results, mapping, task_cases,
+                                                base_url, int(round(elapsed * 1000)))
+                _finish(db, run, status="failed", error=f"{detail}{hint}",
+                        report=partial, progress=min(prog["done"], total))
+                return
             _finish(db, run, status="failed", error=f"{detail}{hint}")
             return
 
@@ -396,7 +585,10 @@ def run_execution(run_id: str) -> None:
                 and config.AUTO_HEAL_ROUNDS > 0):
             try:
                 _run_heal_flow(db, run, task, target, report, auto_path, mapping, task_cases)
-            except Exception as e:  # noqa: BLE001  自愈失败不影响执行结果如实落库
+            except Exception:  # noqa: BLE001  自愈失败不影响执行结果如实落库
+                # 自愈中途的 DB 异常会把 session 打成失败事务态，不 rollback
+                # 会让后面的 _finish 提交一起失败（run 卡 running 的根因之一）
+                db.rollback()
                 logger.exception("自愈流程异常（不影响结果落库）: %s", run_id)
                 report.pop("heal", None)
 
@@ -405,10 +597,19 @@ def run_execution(run_id: str) -> None:
     except Exception as e:  # noqa: BLE001  worker 兜底：任何异常都不能打断执行循环
         logger.exception("执行异常: %s", run_id)
         try:
+            db.rollback()  # 失败事务态必须先回滚，否则下面的终态提交必然失败
             run = db.get(ExecutionRun, run_id)
             if run and run.status in ("pending", "running"):
                 _finish(db, run, status="failed", error=f"执行器内部错误: {e}")
-        except Exception:  # noqa: BLE001
-            logger.exception("终态兜底写入失败: %s", run_id)
+        except Exception:  # noqa: BLE001  首次兜底仍失败：回滚后再试最后一次
+            logger.exception("终态兜底写入失败（首次）: %s", run_id)
+            try:
+                db.rollback()
+                run = db.get(ExecutionRun, run_id)
+                if run and run.status in ("pending", "running"):
+                    _finish(db, run, status="failed",
+                            error=f"执行器内部错误（终态兜底重试落库）: {e}")
+            except Exception:  # noqa: BLE001
+                logger.exception("终态兜底写入失败（重试仍失败）: %s", run_id)
     finally:
         db.close()
